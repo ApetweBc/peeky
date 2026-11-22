@@ -1,0 +1,140 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { spawn } from "node:child_process";
+
+export interface RunJobInput {
+  projectName: string;
+  prompt: string;
+  sessionId?: string;
+  baseDir?: string;
+  timeoutMs?: number;
+}
+
+export interface RunJobResult {
+  workspaceDir: string;
+  exitCode: number | null;
+  logPath: string;
+  rawOutput: string;
+}
+
+export interface ParsedRunSummary {
+  sessionId: string | null;
+  finalText: string;
+  toolsUsed: string[];
+  errors: string[];
+}
+
+export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> {
+  const safeProject = input.projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const baseDir = input.baseDir ?? path.join(process.env.HOME ?? "", "projects");
+  const workspaceDir = path.join(baseDir, safeProject);
+  const templatePath = path.resolve("opencode.json");
+  const logPath = path.join(workspaceDir, "opencode-run.jsonl");
+  const timeoutMs = input.timeoutMs ?? 15 * 60 * 1000;
+
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.copyFile(templatePath, path.join(workspaceDir, "opencode.json"));
+
+  // Open VS Code to the target project folder without blocking the run
+  spawn("code", [workspaceDir], {
+    detached: true,
+    stdio: "ignore",
+  }).unref();
+
+  const args = ["run", "--auto", "--format", "json"];
+  if (input.sessionId) {
+    args.push("--session", input.sessionId);
+  }
+  args.push(input.prompt);
+
+  return new Promise((resolve, reject) => {
+    const child = spawn("opencode", args, {
+      cwd: workspaceDir,
+      shell: false,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    let rawOutput = "";
+    let settled = false;
+
+    const writeLog = async () => {
+      await fs.writeFile(logPath, rawOutput, "utf8");
+    };
+
+    child.stdout.on("data", (chunk) => {
+      rawOutput += chunk.toString();
+    });
+    child.stderr.on("data", (chunk) => {
+      rawOutput += chunk.toString();
+    });
+
+    child.on("error", async (err) => {
+      if (settled) return;
+      settled = true;
+      rawOutput += `${err.message}\n`;
+      try {
+        await writeLog();
+      } finally {
+        reject(err);
+      }
+    });
+
+    child.on("close", async (code) => {
+      if (settled) return;
+      settled = true;
+      try {
+        await writeLog();
+        resolve({
+          workspaceDir,
+          exitCode: code,
+          logPath,
+          rawOutput,
+        });
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+}
+
+export function parseOpenCodeJsonl(rawOutput: string): ParsedRunSummary {
+  let sessionId: string | null = null;
+  const textChunks: string[] = [];
+  const toolsSet = new Set<string>();
+  const errors: string[] = [];
+
+  for (const line of rawOutput.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+
+    try {
+      const event = JSON.parse(trimmed);
+
+      if (event.sessionID && !sessionId) {
+        sessionId = event.sessionID;
+      }
+
+      if (event.type === "text" && event.part?.text) {
+        textChunks.push(event.part.text);
+      } else if (event.type === "tool_use" && event.part?.tool) {
+        toolsSet.add(event.part.tool);
+      } else if (event.type === "error") {
+        const msg =
+          event.error?.data?.message ||
+          event.message ||
+          event.error?.name ||
+          "Unknown OpenCode error";
+        errors.push(msg);
+      }
+    } catch {
+      // Ignore non-JSON stderr warnings
+    }
+  }
+
+  return {
+    sessionId,
+    finalText: textChunks.join("\n\n").trim(),
+    toolsUsed: Array.from(toolsSet),
+    errors,
+  };
+}

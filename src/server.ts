@@ -1,0 +1,48 @@
+import "dotenv/config";
+
+import express from "express";
+import { runOpenCodeJob } from "./runner.js";
+
+const app = express();
+app.use(express.json());
+
+const port = Number(process.env.PORT ?? 3030);
+const bridgeToken = process.env.BRIDGE_TOKEN ?? "";
+
+app.post("/api/build", async (req, res) => {
+  if (!bridgeToken || req.header("x-bridge-token") !== bridgeToken) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+
+  const { projectName, prompt, sessionId } = req.body ?? {};
+  if (!projectName || !prompt) {
+    return res.status(400).json({ error: "projectName and prompt are required" });
+  }
+
+  try {
+    const result = await runOpenCodeJob({ projectName, prompt, sessionId });
+    console.log("Completed:", {
+      workspaceDir: result.workspaceDir,
+      exitCode: result.exitCode,
+      logPath: result.logPath,
+    });
+    return res.status(result.exitCode === 0 ? 200 : 500).json({
+      status: result.exitCode === 0 ? "completed" : "failed",
+      projectName,
+      workspaceDir: result.workspaceDir,
+      exitCode: result.exitCode,
+      logPath: result.logPath,
+    });
+  } catch (err) {
+    console.error("Job failed:", err);
+    return res.status(500).json({
+      status: "failed",
+      projectName,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.listen(port, "127.0.0.1", () => {
+  console.log(`Bridge listening on http://127.0.0.1:${port}`);
+});
