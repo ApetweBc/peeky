@@ -1,0 +1,127 @@
+import { listProjectSessions } from "./session-store.js";
+
+export type RoutedIntent =
+  | { type: "list" }
+  | {
+      type: "run";
+      mode: "build" | "continue";
+      projectName: string;
+      prompt: string;
+      sessionId?: string;
+    }
+  | {
+      type: "clarify";
+      message: string;
+    };
+
+    interface LlmRouterJson {
+  action?: "build" | "continue" | "list" | "clarify";
+  projectName?: string;
+  prompt?: string;
+  clarification?: string;
+}
+
+export async function routeNaturalLanguageMessage(
+  userText: string
+): Promise<RoutedIntent> {
+  const apiKey = process.env.LLM_ROUTER_API_KEY;
+  const baseUrl = (process.env.LLM_ROUTER_BASE_URL ?? "https://api.openai.com/v1").replace(
+    /\/+$/,
+    ""
+  );
+  const model = process.env.LLM_ROUTER_MODEL ?? "gpt-4o-mini";
+
+  if (!apiKey) {
+    return {
+      type: "clarify",
+      message:
+        "No LLM router API key configured. Use slash commands:\n/build <project> | <prompt>\n/continue <project> | <prompt>\n/projects",
+    };
+  }
+
+  const knownProjects = await listProjectSessions();
+  const projectSummary =
+    knownProjects.length > 0
+      ? knownProjects
+          .map((p) => `- ${p.projectName} (last updated ${p.updatedAt})`)
+          .join("\n")
+      : "None yet.";
+
+  const systemPrompt = [
+    "You are an intent router for a local coding automation bridge.",
+    "Classify the user's message into one of four actions:",
+    '- "list": user wants to list or check existing projects.',
+    '- "build": user wants to start or build a new feature/project (needs projectName and prompt).',
+    '- "continue": user wants to follow up on an existing project (needs matching projectName and prompt).',
+    '- "clarify": missing project name or too ambiguous (provide clarification).',
+    "",
+    "Known projects:",
+    projectSummary,
+    "",
+    "Respond ONLY with valid JSON matching this shape:",
+    '{"action":"build|continue|list|clarify","projectName":"kebab-case-name","prompt":"clear engineering prompt","clarification":"question if needed"}',
+  ].join("\n");
+
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.1,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userText },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(`LLM router request failed (${response.status}): ${errText}`);
+  }
+
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const rawContent = data.choices?.[0]?.message?.content ?? "{}";
+  const parsed = JSON.parse(rawContent) as LlmRouterJson;
+
+  if (parsed.action === "list") {
+    return { type: "list" };
+  }
+
+  if (parsed.action === "clarify") {
+    return {
+      type: "clarify",
+      message:
+        parsed.clarification?.trim() ||
+        "Which project should I work on, and what would you like me to build?",
+    };
+  }
+
+  const projectName = parsed.projectName?.trim().replace(/[^a-zA-Z0-9-_]/g, "-");
+  const prompt = parsed.prompt?.trim();
+
+  if (
+    (parsed.action === "build" || parsed.action === "continue") &&
+    projectName &&
+    prompt
+  ) {
+    return {
+      type: "run",
+      mode: parsed.action,
+      projectName,
+      prompt,
+    };
+  }
+
+  return {
+    type: "clarify",
+    message:
+      "I couldn't clearly identify the project name and task. Try:\n/build <project> | <prompt>\nor mention the project name in your message.",
+  };
+}

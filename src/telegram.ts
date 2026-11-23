@@ -1,4 +1,11 @@
+import {
+  getProjectSession,
+  listProjectSessions,
+  saveProjectSession,
+} from "./session-store.js";
+
 import { parseChatCommand } from "./command-parser.js";
+import { routeNaturalLanguageMessage } from "./intent-router.js";
 import { runOpenCodeJob } from "./runner.js";
 import { sendJobNotification } from "./notify.js";
 
@@ -41,34 +48,85 @@ export function startTelegramPoller(): void {
           const msg = update.message;
           if (!msg?.text) continue;
 
-          const senderChatId = String(msg.chat.id);
+         const senderChatId = String(msg.chat.id);
           if (senderChatId !== allowedChatId) {
             console.warn(`Ignored message from unauthorized chat ID: ${senderChatId}`);
             continue;
           }
 
-          const parsed = parseChatCommand(msg.text);
-          if (!parsed) {
-            await sendReply(
-              msg.chat.id,
-              "Use:\n/build <project-name> | <prompt>\nor\n/reply <session-id> | <prompt>"
-            );
+          // --- REPLACE OLD `const parsed = ...` & `if (!parsed)` WITH THIS ---
+          let resolvedCommand = parseChatCommand(msg.text);
+
+          if (!resolvedCommand) {
+            const routed = await routeNaturalLanguageMessage(msg.text);
+
+            if (routed.type === "list") {
+              resolvedCommand = { type: "list" };
+            } else if (routed.type === "clarify") {
+              await sendReply(msg.chat.id, routed.message);
+              continue;
+            } else {
+              resolvedCommand = {
+                type: "run",
+                mode: routed.mode,
+                projectName: routed.projectName,
+                prompt: routed.prompt,
+              };
+            }
+          }
+          // -------------------------------------------------------------------
+
+          if (resolvedCommand.type === "list") {
+            const sessions = await listProjectSessions();
+            if (sessions.length === 0) {
+              await sendReply(msg.chat.id, "No saved project sessions yet.");
+            } else {
+              const listText = sessions
+                .map((s) => `• ${s.projectName} (${s.sessionId})`)
+                .join("\n");
+              await sendReply(msg.chat.id, `Saved projects:\n${listText}`);
+            }
             continue;
+          }
+
+          let sessionId = resolvedCommand.sessionId;
+          if (resolvedCommand.mode === "continue") {
+            const existing = await getProjectSession(resolvedCommand.projectName);
+            if (!existing) {
+              await sendReply(
+                msg.chat.id,
+                `No saved session found for "${resolvedCommand.projectName}". Use /build first or check /projects.`
+              );
+              continue;
+            }
+            sessionId = existing.sessionId;
           }
 
           await sendReply(
             msg.chat.id,
-            `🚀 Started ${parsed.projectName} on your Mac...`
+            `🚀 ${resolvedCommand.mode === "continue" ? "Continuing" : "Starting"} ${resolvedCommand.projectName} on your Mac...`
           );
-
-          runOpenCodeJob(parsed)
+              
+          runOpenCodeJob({
+            projectName: resolvedCommand.projectName,
+            prompt: resolvedCommand.prompt,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+          })
             .then(async (result) => {
+              if (result.summary.sessionId && resolvedCommand.mode !== "reply") {
+                await saveProjectSession({
+                  projectName: resolvedCommand.projectName,
+                  sessionId: result.summary.sessionId,
+                  workspaceDir: result.workspaceDir,
+                });
+              }
+
               const status =
                 result.exitCode === 0 && result.summary.errors.length === 0
                   ? "completed"
                   : "failed";
               await sendJobNotification({
-                projectName: parsed.projectName,
+                projectName: resolvedCommand.projectName,
                 workspaceDir: result.workspaceDir,
                 status,
                 exitCode: result.exitCode,
@@ -87,9 +145,7 @@ export function startTelegramPoller(): void {
         }
       }
     } catch (err) {
-      console.error("Telegram poll error:", err);
-    } finally {
-      setTimeout(poll, 500);
+      console.error("Telegram poller error:", err);
     }
   };
 
