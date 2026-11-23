@@ -15,6 +15,7 @@ export interface RunJobResult {
   exitCode: number | null;
   logPath: string;
   rawOutput: string;
+  summary: ParsedRunSummary;
 }
 
 export interface ParsedRunSummary {
@@ -51,6 +52,8 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
     const child = spawn("opencode", args, {
       cwd: workspaceDir,
       shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, PWD: workspaceDir },
       signal: AbortSignal.timeout(timeoutMs),
     });
 
@@ -89,6 +92,7 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
           exitCode: code,
           logPath,
           rawOutput,
+          summary: parseOpenCodeJsonl(rawOutput),
         });
       } catch (err) {
         reject(err);
@@ -124,7 +128,7 @@ export function parseOpenCodeJsonl(rawOutput: string): ParsedRunSummary {
           event.message ||
           event.error?.name ||
           "Unknown OpenCode error";
-        errors.push(msg);
+          errors.push(msg);
       }
     } catch {
       // Ignore non-JSON stderr warnings

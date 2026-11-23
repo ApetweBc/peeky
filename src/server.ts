@@ -2,6 +2,8 @@ import "dotenv/config";
 
 import express from "express";
 import { runOpenCodeJob } from "./runner.js";
+import { sendJobNotification } from "./notify.js";
+import { startTelegramPoller } from "./telegram.js";
 
 const app = express();
 app.use(express.json());
@@ -24,7 +26,25 @@ app.post("/api/build", async (req, res) => {
     console.log("Completed:", {
       workspaceDir: result.workspaceDir,
       exitCode: result.exitCode,
-      logPath: result.logPath,
+      sessionId: result.summary.sessionId,
+      toolsUsed: result.summary.toolsUsed,
+      assistantReply: result.summary.finalText,
+      errors: result.summary.errors,
+    });
+
+    const status = result.exitCode === 0 && result.summary.errors.length === 0
+      ? "completed"
+      : "failed";
+
+    await sendJobNotification({
+      projectName,
+      workspaceDir: result.workspaceDir,
+      status,
+      exitCode: result.exitCode,
+      sessionId: result.summary.sessionId,
+      toolsUsed: result.summary.toolsUsed,
+      finalText: result.summary.finalText,
+      errors: result.summary.errors,
     });
     return res.status(result.exitCode === 0 ? 200 : 500).json({
       status: result.exitCode === 0 ? "completed" : "failed",
@@ -45,4 +65,5 @@ app.post("/api/build", async (req, res) => {
 
 app.listen(port, "127.0.0.1", () => {
   console.log(`Bridge listening on http://127.0.0.1:${port}`);
+  startTelegramPoller();
 });
