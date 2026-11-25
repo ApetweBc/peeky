@@ -1,0 +1,255 @@
+# Peeky
+
+Peeky is a local Telegram bridge for running OpenCode coding jobs on macOS.
+It receives messages from one authorized Telegram chat, routes natural-language
+requests, starts OpenCode locally, and sends the result back to Telegram.
+
+## How It Works
+
+Peeky uses two separate model integrations:
+
+1. The **intent router** classifies natural-language messages as `build`,
+   `continue`, `list`, or `clarify`. It uses the OpenAI-compatible settings in
+   `.env`.
+2. The **coding agent** is the local `opencode` CLI. OpenCode selects the model
+   and provider using its own authentication and configuration.
+
+The router does not write code. The OpenCode coding agent does not require an
+OpenCode subscription specifically; it can use OpenCode's hosted service or a
+separately configured provider such as OpenAI or Anthropic.
+
+## Requirements
+
+- macOS
+- Node.js 24 or newer
+- An OpenCode CLI installation available as `opencode`
+- A configured OpenCode model provider
+- A Telegram bot and its token
+- VS Code CLI (`code`) is optional, but Peeky attempts to open the project in
+  VS Code when a job starts
+
+Install dependencies from the repository root:
+
+```bash
+npm install
+```
+
+## Configuration
+
+Create a `.env` file in the repository root. Do not commit this file.
+
+```env
+PORT=3030
+BRIDGE_TOKEN=replace-with-a-local-bridge-token
+
+TELEGRAM_BOT_TOKEN=replace-with-your-bot-token
+TELEGRAM_CHAT_ID=replace-with-your-authorized-chat-id
+
+# Required for natural-language routing. Optional when using slash commands.
+LLM_ROUTER_API_KEY=replace-with-an-api-key
+LLM_ROUTER_BASE_URL=https://api.openai.com/v1
+LLM_ROUTER_MODEL=gpt-4.1-mini
+
+# Optional outbound webhook notifications.
+NOTIFY_WEBHOOK_URL=
+NOTIFY_WEBHOOK_TOKEN=
+```
+
+`TELEGRAM_CHAT_ID` restricts the bot to one chat. Messages from other chats
+are ignored.
+
+The intent router is optional. Without `LLM_ROUTER_API_KEY`, use the explicit
+slash commands described below. A ChatGPT Plus subscription does not normally
+include OpenAI API credits; OpenAI API access and billing are separate.
+
+After changing `.env`, restart Peeky so the running process loads the new
+values.
+
+## Model Selection
+
+### Intent Router
+
+The router only performs simple request classification. `gpt-4.1-mini` is a
+good balance of accuracy, latency, and cost:
+
+```env
+LLM_ROUTER_MODEL=gpt-4.1-mini
+```
+
+`gpt-4o-mini` is a lower-cost option. A larger model such as `gpt-4.1` may be
+useful if requests are unusually ambiguous. The selected model must be
+available through `LLM_ROUTER_BASE_URL`.
+
+Any OpenAI-compatible provider can be used by changing both the base URL and
+model name:
+
+```env
+LLM_ROUTER_BASE_URL=https://provider.example/v1
+LLM_ROUTER_MODEL=provider-model-name
+LLM_ROUTER_API_KEY=provider-api-key
+```
+
+### OpenCode Coding Agent
+
+Configure the coding model through OpenCode. Peeky copies the repository's
+`opencode.json` into each generated project before starting a job. If supported
+by the OpenCode version and provider, add a model setting to that file:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "provider/model-name"
+}
+```
+
+Configure OpenCode authentication separately using the OpenCode-supported
+provider login or API-key setup. The exact model identifier is provider
+specific. Changing `opencode.json` applies to the next job and does not require
+a Peeky rebuild; changing environment variables requires a Peeky restart.
+
+## Telegram Commands
+
+Use these commands in the authorized chat:
+
+```text
+/build project-name | Build a new feature...
+/continue project-name | Continue implementing...
+/reply session-id | Send a follow-up to an OpenCode session
+/projects
+```
+
+Natural-language messages can be used when the intent-router API key is
+configured. If a message is ambiguous, Peeky asks for clarification and keeps
+the pending request for the next message.
+
+While Peeky is routing or running a job, Telegram shows its native animated
+`typing...` indicator. The indicator is refreshed periodically and stops when
+the request completes or fails. It is visual feedback only; final responses
+are sent when OpenCode finishes.
+
+## Development
+
+Run the bridge in the foreground:
+
+```bash
+npx tsx src/server.ts
+```
+
+Run the type check:
+
+```bash
+npm test
+```
+
+Create the production JavaScript build:
+
+```bash
+npm run build
+```
+
+Building does not restart an already running server. Restart the service after
+building if it is managed by launchd.
+
+## Install As A macOS Service
+
+From the repository root:
+
+```bash
+./scripts/install-launchd.sh
+```
+
+The installer builds `dist/server.js`, creates:
+
+```text
+~/Library/LaunchAgents/com.peeky.bridge.plist
+```
+
+and starts the per-user launch agent. The service starts after login and is
+restarted by launchd if the process exits. It does not watch source files or
+automatically restart after `npm run build`.
+
+To rebuild and restart after code or environment changes, run:
+
+```bash
+./scripts/install-launchd.sh
+```
+
+To restart an already-built service without rebuilding:
+
+```bash
+launchctl kickstart -k "gui/$(id -u)/com.peeky.bridge"
+```
+
+Check service state:
+
+```bash
+launchctl print "gui/$(id -u)/com.peeky.bridge"
+```
+
+View logs:
+
+```bash
+tail -f logs/bridge.out.log logs/bridge.err.log
+```
+
+Uninstall the service without deleting application data:
+
+```bash
+./scripts/install-launchd.sh uninstall
+```
+
+## Runtime Data
+
+Persistent SQLite data is stored in:
+
+```text
+data/peeky.sqlite
+```
+
+Existing project sessions in `sessions.json` are migrated to SQLite on the
+first startup. Queued jobs survive restarts. Jobs interrupted while running
+are marked failed rather than automatically replayed.
+
+During active jobs, Peeky prevents macOS sleep with `caffeinate`. Pending
+Telegram updates are discarded when the service starts so old messages are not
+executed after a restart.
+
+Each project is created under:
+
+```text
+~/projects/<project-name>
+```
+
+OpenCode logs are written to `opencode-run.jsonl` inside the project directory.
+
+## Troubleshooting
+
+### No Telegram response
+
+- Confirm `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are correct.
+- Confirm the launch agent is running with `launchctl print`.
+- Check `logs/bridge.err.log`.
+- Restart after changing `.env`.
+
+### Natural-language requests ask for slash commands
+
+Set `LLM_ROUTER_API_KEY`, `LLM_ROUTER_BASE_URL`, and `LLM_ROUTER_MODEL`, then
+restart Peeky. Slash commands work without the router.
+
+### OpenCode model or authentication errors
+
+Run `opencode` directly and configure its provider credentials and model. Peeky
+only launches the CLI; it does not supply the coding model credentials.
+
+### New code is not running
+
+Run `npm run build`, then restart the launch agent with:
+
+```bash
+launchctl kickstart -k "gui/$(id -u)/com.peeky.bridge"
+```
+
+### Security
+
+Never commit `.env`, Telegram bot tokens, provider API keys, webhook tokens, or
+bridge tokens. If a credential is exposed, revoke or rotate it immediately.

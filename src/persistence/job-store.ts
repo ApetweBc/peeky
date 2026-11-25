@@ -1,0 +1,108 @@
+import { randomUUID } from "node:crypto";
+
+import { database } from "./database.js";
+
+export type JobStatus = "queued" | "running" | "completed" | "failed";
+
+export interface PersistedJob {
+  jobId: string;
+  projectName: string;
+  prompt: string;
+  sessionId: string | null;
+  status: JobStatus;
+  workspaceDir: string | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+type JobRow = {
+  job_id: string;
+  project_name: string;
+  prompt: string;
+  session_id: string | null;
+  status: JobStatus;
+  workspace_dir: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+function mapJob(row: JobRow): PersistedJob {
+  return {
+    jobId: row.job_id,
+    projectName: row.project_name,
+    prompt: row.prompt,
+    sessionId: row.session_id,
+    status: row.status,
+    workspaceDir: row.workspace_dir,
+    error: row.error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function createJob(input: {
+  projectName: string;
+  prompt: string;
+  sessionId?: string;
+  jobId?: string;
+}): string {
+  const jobId = input.jobId ?? randomUUID();
+  const now = new Date().toISOString();
+  database
+    .prepare(`
+      INSERT INTO jobs (
+        job_id, project_name, prompt, session_id, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'queued', ?, ?)
+    `)
+    .run(jobId, input.projectName, input.prompt, input.sessionId ?? null, now, now);
+  return jobId;
+}
+
+export function markJobRunning(jobId: string): void {
+  database
+    .prepare("UPDATE jobs SET status = 'running', updated_at = ? WHERE job_id = ?")
+    .run(new Date().toISOString(), jobId);
+}
+
+export function markJobCompleted(
+  jobId: string,
+  workspaceDir: string
+): void {
+  database
+    .prepare(`
+      UPDATE jobs
+      SET status = 'completed', workspace_dir = ?, error = NULL, updated_at = ?
+      WHERE job_id = ?
+    `)
+    .run(workspaceDir, new Date().toISOString(), jobId);
+}
+
+export function markJobFailed(jobId: string, error: string): void {
+  database
+    .prepare(`
+      UPDATE jobs
+      SET status = 'failed', error = ?, updated_at = ?
+      WHERE job_id = ?
+    `)
+    .run(error, new Date().toISOString(), jobId);
+}
+
+export function markInterruptedJobsFailed(): number {
+  const result = database
+    .prepare(`
+      UPDATE jobs
+      SET status = 'failed', error = 'Interrupted by server restart', updated_at = ?
+      WHERE status = 'running'
+    `)
+    .run(new Date().toISOString());
+  return Number(result.changes);
+}
+
+export function listQueuedJobs(): PersistedJob[] {
+  const rows = database
+    .prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at")
+    .all() as unknown as JobRow[];
+  return rows.map(mapJob);
+}

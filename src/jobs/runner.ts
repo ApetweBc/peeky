@@ -2,6 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
+import {
+  startSleepProtection,
+  stopSleepProtection,
+} from "./sleep-prevention.js";
+
 export interface RunJobInput {
   projectName: string;
   prompt: string;
@@ -25,6 +30,8 @@ export interface ParsedRunSummary {
   errors: string[];
 }
 
+const activeChildren = new Set<ReturnType<typeof spawn>>();
+
 export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> {
   const safeProject = input.projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
   const baseDir = input.baseDir ?? path.join(process.env.HOME ?? "", "projects");
@@ -37,10 +44,14 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
   await fs.copyFile(templatePath, path.join(workspaceDir, "opencode.json"));
 
   // Open VS Code to the target project folder without blocking the run
-  spawn("code", [workspaceDir], {
+  const codeProcess = spawn("code", [workspaceDir], {
     detached: true,
     stdio: "ignore",
-  }).unref();
+  });
+  codeProcess.on("error", (err) => {
+    console.error("Unable to open VS Code:", err);
+  });
+  codeProcess.unref();
 
   const args = ["run", "--auto", "--format", "json"];
   if (input.sessionId) {
@@ -56,6 +67,13 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
       env: { ...process.env, PWD: workspaceDir },
       signal: AbortSignal.timeout(timeoutMs),
     });
+    activeChildren.add(child);
+    const caffeinate = child.pid ? startSleepProtection(child.pid) : null;
+
+    const cleanup = () => {
+      activeChildren.delete(child);
+      stopSleepProtection(caffeinate);
+    };
 
     let rawOutput = "";
     let settled = false;
@@ -74,6 +92,7 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
     child.on("error", async (err) => {
       if (settled) return;
       settled = true;
+      cleanup();
       rawOutput += `${err.message}\n`;
       try {
         await writeLog();
@@ -85,6 +104,7 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
     child.on("close", async (code) => {
       if (settled) return;
       settled = true;
+      cleanup();
       try {
         await writeLog();
         resolve({
@@ -99,6 +119,24 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
       }
     });
   });
+}
+
+export async function stopActiveJobs(): Promise<void> {
+  const children = [...activeChildren];
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+    }
+  }
+
+  if (children.length === 0) return;
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+    }
+  }
 }
 
 export function parseOpenCodeJsonl(rawOutput: string): ParsedRunSummary {
@@ -118,8 +156,11 @@ export function parseOpenCodeJsonl(rawOutput: string): ParsedRunSummary {
         sessionId = event.sessionID;
       }
 
-      if (event.type === "text" && event.part?.text) {
-        textChunks.push(event.part.text);
+    if (event.type === "text" && event.part?.text) {
+        const chunk = String(event.part.text).trim();
+        if (chunk && textChunks[textChunks.length - 1] !== chunk) {
+          textChunks.push(chunk);
+        }
       } else if (event.type === "tool_use" && event.part?.tool) {
         toolsSet.add(event.part.tool);
       } else if (event.type === "error") {
