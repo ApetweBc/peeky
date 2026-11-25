@@ -49,6 +49,7 @@ TELEGRAM_CHAT_ID=replace-with-your-authorized-chat-id
 LLM_ROUTER_API_KEY=replace-with-an-api-key
 LLM_ROUTER_BASE_URL=https://api.openai.com/v1
 LLM_ROUTER_MODEL=gpt-4.1-mini
+LLM_ROUTER_FALLBACK_MODEL=gpt-4o-mini
 
 # Optional outbound webhook notifications.
 NOTIFY_WEBHOOK_URL=
@@ -116,6 +117,9 @@ Use these commands in the authorized chat:
 /continue project-name | Continue implementing...
 /reply session-id | Send a follow-up to an OpenCode session
 /projects
+/status
+/cancel
+/retry
 ```
 
 Natural-language messages can be used when the intent-router API key is
@@ -234,7 +238,8 @@ OpenCode logs are written to `opencode-run.jsonl` inside the project directory.
 ### Natural-language requests ask for slash commands
 
 Set `LLM_ROUTER_API_KEY`, `LLM_ROUTER_BASE_URL`, and `LLM_ROUTER_MODEL`, then
-restart Peeky. Slash commands work without the router.
+restart Peeky. `LLM_ROUTER_FALLBACK_MODEL` is optional and is tried when the
+primary model request fails. Slash commands work without the router.
 
 ### OpenCode model or authentication errors
 
