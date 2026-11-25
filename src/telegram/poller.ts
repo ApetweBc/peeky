@@ -42,6 +42,29 @@ export function startTelegramPoller(signal: AbortSignal): void {
     });
   };
 
+  const startTypingIndicator = (chatId: number): (() => void) => {
+    const sendTypingAction = async () => {
+      try {
+        const response = await fetch(`https://api.telegram.org/bot${token}/sendChatAction`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: chatId, action: "typing" }),
+        });
+
+        if (!response.ok) {
+          console.warn(`Telegram typing action failed (${response.status})`);
+        }
+      } catch (err) {
+        console.warn("Telegram typing action error:", err);
+      }
+    };
+
+    // Telegram expires chat actions after a few seconds, so refresh while work runs.
+    void sendTypingAction();
+    const timer = setInterval(() => void sendTypingAction(), 4_000);
+    return () => clearInterval(timer);
+  };
+
   const normalizeText = (text: string): string =>
     text.trim().toLowerCase().replace(/^['"]|['"]$/g, "");
 
@@ -118,6 +141,9 @@ export function startTelegramPoller(signal: AbortSignal): void {
             continue;
           }
 
+          const stopTypingIndicator = startTypingIndicator(msg.chat.id);
+
+          try {
           const conversation = getConversation(senderChatId);
           let resolvedCommand = parseChatCommand(msg.text);
 
@@ -160,6 +186,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                   pendingPrompt: routed.pendingPrompt,
                 });
                 await sendReply(msg.chat.id, routed.message);
+                stopTypingIndicator();
                 continue;
               } else {
                 resolvedCommand = {
@@ -185,6 +212,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 .join("\n");
               await sendReply(msg.chat.id, `Saved projects:\n${listText}`);
             }
+            stopTypingIndicator();
             continue;
           }
 
@@ -196,6 +224,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 msg.chat.id,
                 `No saved session found for "${resolvedCommand.projectName}". Use /build first or check /projects.`
               );
+              stopTypingIndicator();
               continue;
             }
             sessionId = existing.sessionId;
@@ -254,7 +283,12 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 msg.chat.id,
                 `❌ Runner error: ${err instanceof Error ? err.message : String(err)}`
               );
-            });
+            })
+            .finally(stopTypingIndicator);
+          } catch (err) {
+            stopTypingIndicator();
+            throw err;
+          }
         }
       }
       } catch (err) {
