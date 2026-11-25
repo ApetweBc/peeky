@@ -6,8 +6,11 @@ import {
 
 import { enqueueOpenCodeJob } from "./job-queue.js";
 import { parseChatCommand } from "./command-parser.js";
+import {
+  getConversation,
+  updateConversation,
+} from "./conversation-store.js";
 import { routeNaturalLanguageMessage } from "./intent-router.js";
-import { runOpenCodeJob } from "./runner.js";
 import { sendJobNotification } from "./notify.js";
 
 interface TelegramUpdate {
@@ -39,8 +42,21 @@ export function startTelegramPoller(): void {
     });
   };
 
+  const normalizeText = (text: string): string =>
+    text.trim().toLowerCase().replace(/^['"]|['"]$/g, "");
+
+  const isConfirmation = (text: string): boolean =>
+    /^(yes|y|continue|go ahead|proceed|do it|sure|okay|ok)[.!]?$/i.test(text.trim());
+
+  const findProject = async (text: string) => {
+    const normalized = normalizeText(text);
+    const projects = await listProjectSessions();
+    return projects.find((project) => project.projectName.toLowerCase() === normalized);
+  };
+
   const poll = async () => {
-    try {
+    while (true) {
+      try {
       const url = `https://api.telegram.org/bot${token}/getUpdates?timeout=25&offset=${offset}`;
       const res = await fetch(url);
       if (res.ok) {
@@ -62,27 +78,62 @@ export function startTelegramPoller(): void {
             continue;
           }
 
-          // --- REPLACE OLD `const parsed = ...` & `if (!parsed)` WITH THIS ---
+          const conversation = getConversation(senderChatId);
           let resolvedCommand = parseChatCommand(msg.text);
 
           if (!resolvedCommand) {
-            const routed = await routeNaturalLanguageMessage(msg.text);
+            const pendingProject = conversation.pendingPrompt
+              ? await findProject(msg.text)
+              : undefined;
 
-            if (routed.type === "list") {
-              resolvedCommand = { type: "list" };
-            } else if (routed.type === "clarify") {
-              await sendReply(msg.chat.id, routed.message);
-              continue;
-            } else {
+            if (conversation.pendingPrompt && pendingProject) {
               resolvedCommand = {
                 type: "run",
-                mode: routed.mode,
-                projectName: routed.projectName,
-                prompt: routed.prompt,
+                mode: "continue",
+                projectName: pendingProject.projectName,
+                prompt: conversation.pendingPrompt,
+                sessionId: pendingProject.sessionId,
+              };
+            } else if (
+              conversation.pendingPrompt &&
+              conversation.activeProject &&
+              isConfirmation(msg.text)
+            ) {
+              resolvedCommand = {
+                type: "run",
+                mode: "continue",
+                projectName: conversation.activeProject,
+                prompt: conversation.pendingPrompt,
               };
             }
+
+            if (!resolvedCommand) {
+              const routed = await routeNaturalLanguageMessage(msg.text, {
+                activeProject: conversation.activeProject,
+                pendingPrompt: conversation.pendingPrompt,
+              });
+
+              if (routed.type === "list") {
+                resolvedCommand = { type: "list" };
+              } else if (routed.type === "clarify") {
+                updateConversation(senderChatId, {
+                  pendingPrompt: routed.pendingPrompt,
+                });
+                await sendReply(msg.chat.id, routed.message);
+                continue;
+              } else {
+                resolvedCommand = {
+                  type: "run",
+                  mode: routed.mode,
+                  projectName: routed.projectName,
+                  prompt: routed.prompt,
+                  ...(routed.sessionId !== undefined
+                    ? { sessionId: routed.sessionId }
+                    : {}),
+                };
+              }
+            }
           }
-          // -------------------------------------------------------------------
 
           if (resolvedCommand.type === "list") {
             const sessions = await listProjectSessions();
@@ -110,6 +161,12 @@ export function startTelegramPoller(): void {
             sessionId = existing.sessionId;
           }
 
+          updateConversation(senderChatId, {
+            activeProject: resolvedCommand.projectName,
+            activeSessionId: sessionId ?? null,
+            pendingPrompt: null,
+          });
+
           const { position, promise } = enqueueOpenCodeJob({
             projectName: resolvedCommand.projectName,
             prompt: resolvedCommand.prompt,
@@ -126,12 +183,16 @@ export function startTelegramPoller(): void {
           promise
             .then(async (result) => {
               if (result.summary.sessionId && resolvedCommand.mode !== "reply") {
-                await saveProjectSession({
-                  projectName: resolvedCommand.projectName,
-                  sessionId: result.summary.sessionId,
-                  workspaceDir: result.workspaceDir,
-                });
-              }
+                  await saveProjectSession({
+                    projectName: resolvedCommand.projectName,
+                    sessionId: result.summary.sessionId,
+                    workspaceDir: result.workspaceDir,
+                  });
+                  updateConversation(senderChatId, {
+                    activeProject: resolvedCommand.projectName,
+                    activeSessionId: result.summary.sessionId,
+                  });
+                }
 
               const status =
                 result.exitCode === 0 && result.summary.errors.length === 0
@@ -156,8 +217,12 @@ export function startTelegramPoller(): void {
             });
         }
       }
-    } catch (err) {
-      console.error("Telegram poller error:", err);
+      } catch (err) {
+        console.error("Telegram poller error:", err);
+      }
+
+      // Avoid a tight retry loop if Telegram is unavailable.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   };
 

@@ -1,4 +1,5 @@
 node_modules/
+peeky.sqlite*
 .env
 .env.*
 !.env.example

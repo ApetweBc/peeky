@@ -12,7 +12,13 @@ export type RoutedIntent =
   | {
       type: "clarify";
       message: string;
+      pendingPrompt: string;
     };
+
+export interface RoutingContext {
+  activeProject?: string | null;
+  pendingPrompt?: string | null;
+}
 
     interface LlmRouterJson {
   action?: "build" | "continue" | "list" | "clarify";
@@ -22,7 +28,8 @@ export type RoutedIntent =
 }
 
 export async function routeNaturalLanguageMessage(
-  userText: string
+  userText: string,
+  context: RoutingContext = {}
 ): Promise<RoutedIntent> {
   const apiKey = process.env.LLM_ROUTER_API_KEY;
   const baseUrl = (process.env.LLM_ROUTER_BASE_URL ?? "https://api.openai.com/v1").replace(
@@ -34,6 +41,7 @@ export async function routeNaturalLanguageMessage(
   if (!apiKey) {
     return {
       type: "clarify",
+      pendingPrompt: userText,
       message:
         "No LLM router API key configured. Use slash commands:\n/build <project> | <prompt>\n/continue <project> | <prompt>\n/projects",
     };
@@ -57,6 +65,12 @@ export async function routeNaturalLanguageMessage(
     "",
     "Known projects:",
     projectSummary,
+    "",
+    `Active project: ${context.activeProject ?? "none"}`,
+    `Pending request: ${context.pendingPrompt ?? "none"}`,
+    "If a project is active and the user describes a task without naming a project, continue that project.",
+    "If there is a pending request and the user supplies a project name or confirmation, apply that request to the project.",
+    "Do not ask whether to build or continue when the active or supplied project already exists.",
     "",
     "Respond ONLY with valid JSON matching this shape:",
     '{"action":"build|continue|list|clarify","projectName":"kebab-case-name","prompt":"clear engineering prompt","clarification":"question if needed"}',
@@ -97,6 +111,7 @@ export async function routeNaturalLanguageMessage(
   if (parsed.action === "clarify") {
     return {
       type: "clarify",
+      pendingPrompt: userText,
       message:
         parsed.clarification?.trim() ||
         "Which project should I work on, and what would you like me to build?",
@@ -121,6 +136,7 @@ export async function routeNaturalLanguageMessage(
 
   return {
     type: "clarify",
+    pendingPrompt: userText,
     message:
       "I couldn't clearly identify the project name and task. Try:\n/build <project> | <prompt>\nor mention the project name in your message.",
   };
