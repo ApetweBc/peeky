@@ -35,6 +35,9 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
   let offset = 0;
   const lastJobs = new Map<string, { projectName: string; prompt: string; sessionId?: string }>();
+  const lastMessageAt = new Map<string, number>();
+  const maxMessageLength = Number(process.env.TELEGRAM_MAX_MESSAGE_LENGTH ?? 12_000);
+  const minMessageIntervalMs = Number(process.env.TELEGRAM_MIN_MESSAGE_INTERVAL_MS ?? 750);
 
   const sendReply = async (chatId: number, text: string): Promise<number | undefined> => {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -148,11 +151,24 @@ export function startTelegramPoller(signal: AbortSignal): void {
             continue;
           }
 
-          const senderChatId = String(msg.chat.id);
+           const senderChatId = String(msg.chat.id);
           if (senderChatId !== allowedChatId) {
             console.warn(`Ignored message from unauthorized chat ID: ${senderChatId}`);
+             continue;
+           }
+
+          if (msg.text.length > maxMessageLength) {
+            await sendReply(msg.chat.id, `Message is too long. Maximum length is ${maxMessageLength} characters.`);
             continue;
           }
+
+          const now = Date.now();
+          const previousMessageAt = lastMessageAt.get(senderChatId) ?? 0;
+          if (now - previousMessageAt < minMessageIntervalMs) {
+            await sendReply(msg.chat.id, "Please wait a moment before sending another request.");
+            continue;
+          }
+          lastMessageAt.set(senderChatId, now);
 
           const stopTypingIndicator = startTypingIndicator(msg.chat.id);
 
