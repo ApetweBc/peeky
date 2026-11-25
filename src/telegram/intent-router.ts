@@ -37,6 +37,7 @@ export async function routeNaturalLanguageMessage(
     ""
   );
   const model = process.env.LLM_ROUTER_MODEL ?? "gpt-4o-mini";
+  const fallbackModel = process.env.LLM_ROUTER_FALLBACK_MODEL;
 
   if (!apiKey) {
     return {
@@ -76,33 +77,47 @@ export async function routeNaturalLanguageMessage(
     '{"action":"build|continue|list|clarify","projectName":"kebab-case-name","prompt":"clear engineering prompt","clarification":"question if needed"}',
   ].join("\n");
 
-  const response = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.1,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userText },
-      ],
-    }),
-  });
+  let response: Response | undefined;
+  let lastError = "unknown error";
+  for (const candidate of [model, fallbackModel].filter((value): value is string => Boolean(value))) {
+    response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: candidate,
+        temperature: 0.1,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userText },
+        ],
+      }),
+    });
+    if (response.ok) break;
+    lastError = `${response.status}: ${await response.text().catch(() => "")}`;
+  }
 
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    throw new Error(`LLM router request failed (${response.status}): ${errText}`);
+  if (!response?.ok) {
+    throw new Error(`LLM router request failed (${lastError})`);
   }
 
   const data = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   const rawContent = data.choices?.[0]?.message?.content ?? "{}";
-  const parsed = JSON.parse(rawContent) as LlmRouterJson;
+  let parsed: LlmRouterJson;
+  try {
+    parsed = JSON.parse(rawContent) as LlmRouterJson;
+  } catch {
+    return {
+      type: "clarify",
+      pendingPrompt: userText,
+      message: "I could not classify that request. Please use /build or /continue with a project name.",
+    };
+  }
 
   if (parsed.action === "list") {
     return { type: "list" };

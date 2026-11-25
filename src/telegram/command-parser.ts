@@ -1,5 +1,5 @@
 export type ParsedChatCommand =
-  | { type: "list" }
+  | { type: "list" | "status" | "cancel" | "retry" }
   | {
       type: "run";
       mode: "build" | "continue" | "reply";
@@ -14,6 +14,9 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
   if (text === "/projects") {
     return { type: "list" };
   }
+  if (text === "/status") return { type: "status" };
+  if (text === "/cancel") return { type: "cancel" };
+  if (text === "/retry") return { type: "retry" };
 
   // Format 1: /continue <projectName> | <prompt>
   if (text.startsWith("/continue ")) {

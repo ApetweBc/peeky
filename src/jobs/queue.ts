@@ -8,6 +8,7 @@ import {
 } from "../persistence/job-store.js";
 
 const projectQueues = new Map<string, Promise<unknown>>();
+const runningProjects = new Set<string>();
 let acceptingJobs = true;
 
 export function enqueueOpenCodeJob(
@@ -29,20 +30,27 @@ export function enqueueOpenCodeJob(
         throw new Error("Job queue stopped during server shutdown");
       }
       markJobRunning(jobId);
+      runningProjects.add(key);
+      console.log(JSON.stringify({ event: "job.started", jobId, projectName: input.projectName }));
       try {
         const result = await runOpenCodeJob(input);
         if (result.exitCode === 0 && result.summary.errors.length === 0) {
           markJobCompleted(jobId, result.workspaceDir);
+          console.log(JSON.stringify({ event: "job.completed", jobId, projectName: input.projectName }));
         } else {
           markJobFailed(
             jobId,
             result.summary.errors.join("\n") || `OpenCode exited with code ${result.exitCode}`
           );
+          console.log(JSON.stringify({ event: "job.failed", jobId, projectName: input.projectName }));
         }
         return result;
       } catch (err) {
         markJobFailed(jobId, err instanceof Error ? err.message : String(err));
+        console.error(JSON.stringify({ event: "job.error", jobId, projectName: input.projectName, error: String(err) }));
         throw err;
+      } finally {
+        runningProjects.delete(key);
       }
     });
 
@@ -56,6 +64,13 @@ export function enqueueOpenCodeJob(
   projectQueues.set(key, cleanup);
 
   return { position, promise: current };
+}
+
+export function getQueuedJobStatus(): { projectName: string; running: boolean }[] {
+  return Array.from(projectQueues.keys()).map((projectName) => ({
+    projectName,
+    running: runningProjects.has(projectName),
+  }));
 }
 
 export function stopJobQueue(): void {
