@@ -31,19 +31,23 @@ export function enqueueOpenCodeJob(
       }
       markJobRunning(jobId);
       runningProjects.add(key);
+      console.log(JSON.stringify({ event: "job.started", jobId, projectName: input.projectName }));
       try {
         const result = await runOpenCodeJob(input);
         if (result.exitCode === 0 && result.summary.errors.length === 0) {
           markJobCompleted(jobId, result.workspaceDir);
+          console.log(JSON.stringify({ event: "job.completed", jobId, projectName: input.projectName }));
         } else {
           markJobFailed(
             jobId,
             result.summary.errors.join("\n") || `OpenCode exited with code ${result.exitCode}`
           );
+          console.log(JSON.stringify({ event: "job.failed", jobId, projectName: input.projectName }));
         }
         return result;
       } catch (err) {
         markJobFailed(jobId, err instanceof Error ? err.message : String(err));
+        console.error(JSON.stringify({ event: "job.error", jobId, projectName: input.projectName, error: String(err) }));
         throw err;
       } finally {
         runningProjects.delete(key);

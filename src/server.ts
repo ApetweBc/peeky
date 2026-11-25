@@ -12,6 +12,7 @@ import { migrateLegacySessions } from "./persistence/session-store.js";
 import { markInterruptedJobsFailed } from "./persistence/job-store.js";
 import { installShutdownHandlers } from "./runtime/shutdown.js";
 import { startTelegramPoller } from "./telegram/poller.js";
+import { getQueuedJobStatus } from "./jobs/queue.js";
 
 async function main(): Promise<void> {
   await migrateLegacySessions();
@@ -30,6 +31,10 @@ async function main(): Promise<void> {
   const port = Number(process.env.PORT ?? 3030);
   const bridgeToken = process.env.BRIDGE_TOKEN ?? "";
   const abortController = new AbortController();
+
+  app.get("/health", (_req, res) => {
+    res.json({ status: "ok", service: "peeky", jobs: getQueuedJobStatus() });
+  });
 
   app.post("/api/build", async (req, res) => {
     if (!bridgeToken || req.header("x-bridge-token") !== bridgeToken) {
