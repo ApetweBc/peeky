@@ -346,7 +346,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 result.exitCode === 0 && result.summary.errors.length === 0
                   ? "completed"
                   : "failed";
-              await sendJobNotification({
+               await sendJobNotification({
                 projectName: resolvedCommand.projectName,
                 workspaceDir: result.workspaceDir,
                 status,
@@ -354,13 +354,16 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 sessionId: result.summary.sessionId,
                 toolsUsed: result.summary.toolsUsed,
                 finalText: result.summary.finalText,
-                errors: result.summary.errors,
-              });
-            })
+                 errors: result.summary.errors,
+               });
+             }).catch(async (err) => {
+               console.error("Job notification failed:", err);
+               await sendReply(msg.chat.id, "⚠️ The job finished, but its final notification could not be delivered.");
+             })
             .catch(async (err) => {
               await sendReply(
                 msg.chat.id,
-                `❌ Runner error: ${err instanceof Error ? err.message : String(err)}`
+                `❌ Job failed: ${err instanceof Error ? err.message : String(err)}\nUse /retry to try again.`
               );
             })
             .finally(() => {
