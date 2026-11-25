@@ -22,6 +22,11 @@ interface TelegramUpdate {
     chat: { id: number };
     from?: { id: number };
   };
+  callback_query?: {
+    id: string;
+    data?: string;
+    message?: { chat: { id: number }; text?: string };
+  };
 }
 
 export function startTelegramPoller(signal: AbortSignal): void {
@@ -39,11 +44,19 @@ export function startTelegramPoller(signal: AbortSignal): void {
   const maxMessageLength = Number(process.env.TELEGRAM_MAX_MESSAGE_LENGTH ?? 12_000);
   const minMessageIntervalMs = Number(process.env.TELEGRAM_MIN_MESSAGE_INTERVAL_MS ?? 750);
 
-  const sendReply = async (chatId: number, text: string): Promise<number | undefined> => {
+  const sendReply = async (
+    chatId: number,
+    text: string,
+    replyMarkup?: object
+  ): Promise<number | undefined> => {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text }),
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      }),
     });
     if (!response.ok) return undefined;
     const data = (await response.json()) as { result?: { message_id?: number } };
@@ -142,12 +155,23 @@ export function startTelegramPoller(signal: AbortSignal): void {
           for (const update of data.result ?? []) {
             if (signal.aborted) break;
           offset = update.update_id + 1;
-          const msg = update.message;
-          if (!msg?.text) continue;
+          const callback = update.callback_query;
+          if (callback) {
+            await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ callback_query_id: callback.id }),
+            });
+          }
+          const msg = update.message ?? callback?.message;
+          const messageText = update.message?.text ??
+            (callback?.data === "cancel" ? "/cancel" : callback?.data === "retry" ? "/retry" : undefined);
+          if (!msg || !messageText) continue;
           // Telegram `msg.date` is Unix time in seconds; ignore messages older than 120s
           const maxAgeSeconds = Number(process.env.TELEGRAM_MAX_MESSAGE_AGE_SEC ?? 120);
-          if (msg.date && Math.floor(Date.now() / 1000) - msg.date > maxAgeSeconds) {
-            console.log(`Skipped stale Telegram message (${msg.text.slice(0, 40)}...)`);
+          const messageDate = update.message?.date;
+          if (messageDate && Math.floor(Date.now() / 1000) - messageDate > maxAgeSeconds) {
+            console.log(`Skipped stale Telegram message (${messageText.slice(0, 40)}...)`);
             continue;
           }
 
@@ -157,7 +181,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
              continue;
            }
 
-          if (msg.text.length > maxMessageLength) {
+          if (messageText.length > maxMessageLength) {
             await sendReply(msg.chat.id, `Message is too long. Maximum length is ${maxMessageLength} characters.`);
             continue;
           }
@@ -174,7 +198,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
           try {
            const conversation = getConversation(senderChatId);
-           let resolvedCommand = parseChatCommand(msg.text);
+          let resolvedCommand = parseChatCommand(messageText);
 
           if (resolvedCommand?.type === "status") {
             const jobs = getQueuedJobStatus();
@@ -219,7 +243,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
           if (!resolvedCommand) {
             const pendingProject = conversation.pendingPrompt
-              ? await findProject(msg.text)
+              ? await findProject(messageText)
               : undefined;
 
             if (conversation.pendingPrompt && pendingProject) {
@@ -233,7 +257,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
             } else if (
               conversation.pendingPrompt &&
               conversation.activeProject &&
-              isConfirmation(msg.text)
+              isConfirmation(messageText)
             ) {
               resolvedCommand = {
                 type: "run",
@@ -244,7 +268,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
             }
 
             if (!resolvedCommand) {
-              const routed = await routeNaturalLanguageMessage(msg.text, {
+              const routed = await routeNaturalLanguageMessage(messageText, {
                 activeProject: conversation.activeProject,
                 pendingPrompt: conversation.pendingPrompt,
               });
@@ -342,7 +366,9 @@ export function startTelegramPoller(signal: AbortSignal): void {
               ? `⏳ Queued ${resolvedCommand.projectName} (waiting for active run to finish)...`
               : `🚀 ${resolvedCommand.mode === "continue" ? "Continuing" : "Starting"} ${resolvedCommand.projectName} on your Mac...`;
 
-          progressMessageId = await sendReply(msg.chat.id, statusPrefix);
+          progressMessageId = await sendReply(msg.chat.id, statusPrefix, {
+            inline_keyboard: [[{ text: "Cancel", callback_data: "cancel" }]],
+          });
 
           promise
             .then(async (result) => {
@@ -379,7 +405,8 @@ export function startTelegramPoller(signal: AbortSignal): void {
             .catch(async (err) => {
               await sendReply(
                 msg.chat.id,
-                `❌ Job failed: ${err instanceof Error ? err.message : String(err)}\nUse /retry to try again.`
+                `❌ Job failed: ${err instanceof Error ? err.message : String(err)}`,
+                { inline_keyboard: [[{ text: "Retry", callback_data: "retry" }]] }
               );
             })
             .finally(() => {
