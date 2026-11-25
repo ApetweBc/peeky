@@ -34,12 +34,23 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
   let offset = 0;
 
-  const sendReply = async (chatId: number, text: string) => {
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+  const sendReply = async (chatId: number, text: string): Promise<number | undefined> => {
+    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chatId, text }),
     });
+    if (!response.ok) return undefined;
+    const data = (await response.json()) as { result?: { message_id?: number } };
+    return data.result?.message_id;
+  };
+
+  const editReply = async (chatId: number, messageId: number, text: string) => {
+    await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, message_id: messageId, text }),
+    }).catch(() => undefined);
   };
 
   const startTypingIndicator = (chatId: number): (() => void) => {
@@ -236,9 +247,24 @@ export function startTelegramPoller(signal: AbortSignal): void {
             pendingPrompt: null,
           });
 
+          let progressMessageId: number | undefined;
+          let lastProgress = "";
+          let progressTimer: ReturnType<typeof setTimeout> | undefined;
+          const updateProgress = (message: string) => {
+            lastProgress = message;
+            if (!progressMessageId || progressTimer) return;
+            progressTimer = setTimeout(() => {
+              progressTimer = undefined;
+              if (progressMessageId && lastProgress) {
+                void editReply(msg.chat.id, progressMessageId, `🚀 ${lastProgress}`);
+              }
+            }, 300);
+          };
+
           const { position, promise } = enqueueOpenCodeJob({
             projectName: resolvedCommand.projectName,
             prompt: resolvedCommand.prompt,
+            onProgress: updateProgress,
             ...(sessionId !== undefined ? { sessionId } : {}),
           });
 
@@ -247,7 +273,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
               ? `⏳ Queued ${resolvedCommand.projectName} (waiting for active run to finish)...`
               : `🚀 ${resolvedCommand.mode === "continue" ? "Continuing" : "Starting"} ${resolvedCommand.projectName} on your Mac...`;
 
-          await sendReply(msg.chat.id, statusPrefix);
+          progressMessageId = await sendReply(msg.chat.id, statusPrefix);
 
           promise
             .then(async (result) => {
@@ -284,7 +310,10 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 `❌ Runner error: ${err instanceof Error ? err.message : String(err)}`
               );
             })
-            .finally(stopTypingIndicator);
+            .finally(() => {
+              if (progressTimer) clearTimeout(progressTimer);
+              stopTypingIndicator();
+            });
           } catch (err) {
             stopTypingIndicator();
             throw err;

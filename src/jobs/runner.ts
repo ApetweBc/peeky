@@ -13,6 +13,7 @@ export interface RunJobInput {
   sessionId?: string;
   baseDir?: string;
   timeoutMs?: number;
+  onProgress?: (message: string) => void;
 }
 
 export interface RunJobResult {
@@ -83,10 +84,14 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
     };
 
     child.stdout.on("data", (chunk) => {
-      rawOutput += chunk.toString();
+      const text = chunk.toString();
+      rawOutput += text;
+      reportProgress(text, input.onProgress);
     });
     child.stderr.on("data", (chunk) => {
-      rawOutput += chunk.toString();
+      const text = chunk.toString();
+      rawOutput += text;
+      reportProgress(text, input.onProgress);
     });
 
     child.on("error", async (err) => {
@@ -119,6 +124,29 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
       }
     });
   });
+}
+
+function reportProgress(chunk: string, onProgress?: (message: string) => void): void {
+  if (!onProgress) return;
+
+  for (const line of chunk.split("\n")) {
+    try {
+      const event = JSON.parse(line.trim()) as {
+        type?: string;
+        part?: { tool?: string; text?: string };
+      };
+
+      if (event.type === "tool_use" && event.part?.tool) {
+        onProgress(`Using tool: ${event.part.tool}`);
+      } else if (event.type === "text" && event.part?.text) {
+        onProgress("Writing response...");
+      } else if (event.type === "error") {
+        onProgress("Handling an error...");
+      }
+    } catch {
+      // OpenCode may emit non-JSON diagnostic output.
+    }
+  }
 }
 
 export async function stopActiveJobs(): Promise<void> {
