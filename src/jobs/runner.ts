@@ -32,6 +32,7 @@ export interface ParsedRunSummary {
 }
 
 const activeChildren = new Set<ReturnType<typeof spawn>>();
+const activeProjects = new Map<string, ReturnType<typeof spawn>>();
 
 export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> {
   const safeProject = input.projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
@@ -69,10 +70,14 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
       signal: AbortSignal.timeout(timeoutMs),
     });
     activeChildren.add(child);
+    activeProjects.set(input.projectName, child);
     const caffeinate = child.pid ? startSleepProtection(child.pid) : null;
 
     const cleanup = () => {
       activeChildren.delete(child);
+      if (activeProjects.get(input.projectName) === child) {
+        activeProjects.delete(input.projectName);
+      }
       stopSleepProtection(caffeinate);
     };
 
@@ -165,6 +170,13 @@ export async function stopActiveJobs(): Promise<void> {
       child.kill("SIGKILL");
     }
   }
+}
+
+export function stopProjectJob(projectName: string): boolean {
+  const child = activeProjects.get(projectName);
+  if (!child || child.exitCode !== null || child.signalCode !== null) return false;
+  child.kill("SIGTERM");
+  return true;
 }
 
 export function parseOpenCodeJsonl(rawOutput: string): ParsedRunSummary {

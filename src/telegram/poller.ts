@@ -4,7 +4,8 @@ import {
   saveProjectSession,
 } from "../persistence/session-store.js";
 
-import { enqueueOpenCodeJob } from "../jobs/queue.js";
+import { enqueueOpenCodeJob, getQueuedJobStatus } from "../jobs/queue.js";
+import { stopProjectJob } from "../jobs/runner.js";
 import { parseChatCommand } from "./command-parser.js";
 import {
   getConversation,
@@ -33,6 +34,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
   }
 
   let offset = 0;
+  const lastJobs = new Map<string, { projectName: string; prompt: string; sessionId?: string }>();
 
   const sendReply = async (chatId: number, text: string): Promise<number | undefined> => {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -155,8 +157,49 @@ export function startTelegramPoller(signal: AbortSignal): void {
           const stopTypingIndicator = startTypingIndicator(msg.chat.id);
 
           try {
-          const conversation = getConversation(senderChatId);
-          let resolvedCommand = parseChatCommand(msg.text);
+           const conversation = getConversation(senderChatId);
+           let resolvedCommand = parseChatCommand(msg.text);
+
+          if (resolvedCommand?.type === "status") {
+            const jobs = getQueuedJobStatus();
+            await sendReply(
+              msg.chat.id,
+              jobs.length === 0
+                ? "No active or queued jobs."
+                : jobs
+                    .map((job) => `${job.running ? "🚀 Running" : "⏳ Queued"}: ${job.projectName}`)
+                    .join("\n")
+            );
+            stopTypingIndicator();
+            continue;
+          }
+
+          if (resolvedCommand?.type === "cancel") {
+            const projectName = conversation.activeProject;
+            const cancelled = projectName ? stopProjectJob(projectName) : false;
+            await sendReply(
+              msg.chat.id,
+              cancelled ? `🛑 Cancelling ${projectName}...` : "No active job to cancel."
+            );
+            stopTypingIndicator();
+            continue;
+          }
+
+          if (resolvedCommand?.type === "retry") {
+            const previous = lastJobs.get(senderChatId);
+            if (!previous) {
+              await sendReply(msg.chat.id, "No previous job available to retry.");
+              stopTypingIndicator();
+              continue;
+            }
+            resolvedCommand = {
+              type: "run",
+              mode: "continue",
+              projectName: previous.projectName,
+              prompt: previous.prompt,
+              ...(previous.sessionId ? { sessionId: previous.sessionId } : {}),
+            };
+          }
 
           if (!resolvedCommand) {
             const pendingProject = conversation.pendingPrompt
@@ -227,6 +270,11 @@ export function startTelegramPoller(signal: AbortSignal): void {
             continue;
           }
 
+          if (resolvedCommand.type !== "run") {
+            stopTypingIndicator();
+            continue;
+          }
+
           let sessionId = resolvedCommand.sessionId;
           if (resolvedCommand.mode === "continue") {
             const existing = await getProjectSession(resolvedCommand.projectName);
@@ -265,6 +313,11 @@ export function startTelegramPoller(signal: AbortSignal): void {
             projectName: resolvedCommand.projectName,
             prompt: resolvedCommand.prompt,
             onProgress: updateProgress,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+          });
+          lastJobs.set(senderChatId, {
+            projectName: resolvedCommand.projectName,
+            prompt: resolvedCommand.prompt,
             ...(sessionId !== undefined ? { sessionId } : {}),
           });
 
