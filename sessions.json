@@ -3,6 +3,12 @@
     "projectName": "session-demo",
     "sessionId": "ses_df8fab329ffepGhZmWxsOK1XRt",
     "workspaceDir": "/Users/aejf2356/projects/session-demo",
-    "updatedAt": "2026-11-23T06:08:48.350Z"
+    "updatedAt": "2026-11-24T05:49:23.268Z"
+  },
+  "greeting-cli": {
+    "projectName": "greeting-cli",
+    "sessionId": "ses_df3e7e21bffeOGUjFzgw39aoMZ",
+    "workspaceDir": "/Users/aejf2356/projects/greeting-cli",
+    "updatedAt": "2026-11-24T06:48:59.924Z"
   }
 }

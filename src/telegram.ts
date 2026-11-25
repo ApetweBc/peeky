@@ -4,6 +4,7 @@ import {
   saveProjectSession,
 } from "./session-store.js";
 
+import { enqueueOpenCodeJob } from "./job-queue.js";
 import { parseChatCommand } from "./command-parser.js";
 import { routeNaturalLanguageMessage } from "./intent-router.js";
 import { runOpenCodeJob } from "./runner.js";
@@ -12,6 +13,7 @@ import { sendJobNotification } from "./notify.js";
 interface TelegramUpdate {
   update_id: number;
   message?: {
+    date?: number;
     text?: string;
     chat: { id: number };
     from?: { id: number };
@@ -47,8 +49,14 @@ export function startTelegramPoller(): void {
           offset = update.update_id + 1;
           const msg = update.message;
           if (!msg?.text) continue;
+          // Telegram `msg.date` is Unix time in seconds; ignore messages older than 120s
+          const maxAgeSeconds = Number(process.env.TELEGRAM_MAX_MESSAGE_AGE_SEC ?? 120);
+          if (msg.date && Math.floor(Date.now() / 1000) - msg.date > maxAgeSeconds) {
+            console.log(`Skipped stale Telegram message (${msg.text.slice(0, 40)}...)`);
+            continue;
+          }
 
-         const senderChatId = String(msg.chat.id);
+          const senderChatId = String(msg.chat.id);
           if (senderChatId !== allowedChatId) {
             console.warn(`Ignored message from unauthorized chat ID: ${senderChatId}`);
             continue;
@@ -102,16 +110,20 @@ export function startTelegramPoller(): void {
             sessionId = existing.sessionId;
           }
 
-          await sendReply(
-            msg.chat.id,
-            `🚀 ${resolvedCommand.mode === "continue" ? "Continuing" : "Starting"} ${resolvedCommand.projectName} on your Mac...`
-          );
-              
-          runOpenCodeJob({
+          const { position, promise } = enqueueOpenCodeJob({
             projectName: resolvedCommand.projectName,
             prompt: resolvedCommand.prompt,
             ...(sessionId !== undefined ? { sessionId } : {}),
-          })
+          });
+
+          const statusPrefix =
+            position > 0
+              ? `⏳ Queued ${resolvedCommand.projectName} (waiting for active run to finish)...`
+              : `🚀 ${resolvedCommand.mode === "continue" ? "Continuing" : "Starting"} ${resolvedCommand.projectName} on your Mac...`;
+
+          await sendReply(msg.chat.id, statusPrefix);
+
+          promise
             .then(async (result) => {
               if (result.summary.sessionId && resolvedCommand.mode !== "reply") {
                 await saveProjectSession({

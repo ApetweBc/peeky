@@ -1,9 +1,17 @@
 import "dotenv/config";
 
+import { enqueueOpenCodeJob } from "./job-queue.js";
 import express from "express";
 import { runOpenCodeJob } from "./runner.js";
 import { sendJobNotification } from "./notify.js";
 import { startTelegramPoller } from "./telegram.js";
+
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught Exception:", err);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled Rejection:", reason);
+});
 
 const app = express();
 app.use(express.json());
@@ -22,7 +30,9 @@ app.post("/api/build", async (req, res) => {
   }
 
   try {
-    const result = await runOpenCodeJob({ projectName, prompt, sessionId });
+    // After:
+const { promise } = enqueueOpenCodeJob({ projectName, prompt, sessionId });
+const result = await promise;
     console.log("Completed:", {
       workspaceDir: result.workspaceDir,
       exitCode: result.exitCode,

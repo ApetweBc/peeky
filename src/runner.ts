@@ -118,8 +118,11 @@ export function parseOpenCodeJsonl(rawOutput: string): ParsedRunSummary {
         sessionId = event.sessionID;
       }
 
-      if (event.type === "text" && event.part?.text) {
-        textChunks.push(event.part.text);
+    if (event.type === "text" && event.part?.text) {
+        const chunk = String(event.part.text).trim();
+        if (chunk && textChunks[textChunks.length - 1] !== chunk) {
+          textChunks.push(chunk);
+        }
       } else if (event.type === "tool_use" && event.part?.tool) {
         toolsSet.add(event.part.tool);
       } else if (event.type === "error") {
