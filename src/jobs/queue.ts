@@ -1,0 +1,78 @@
+import { type RunJobInput, type RunJobResult, runOpenCodeJob } from "./runner.js";
+import {
+  createJob,
+  listQueuedJobs,
+  markJobCompleted,
+  markJobFailed,
+  markJobRunning,
+} from "../persistence/job-store.js";
+
+const projectQueues = new Map<string, Promise<unknown>>();
+let acceptingJobs = true;
+
+export function enqueueOpenCodeJob(
+  input: RunJobInput,
+  existingJobId?: string
+): { position: number; promise: Promise<RunJobResult> } {
+  const key = input.projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const previous = projectQueues.get(key) ?? Promise.resolve();
+  const position = projectQueues.has(key) ? 1 : 0;
+  const jobId = existingJobId ?? createJob(input);
+
+  // Chain the new job after `previous` finishes (whether previous succeeded or failed)
+  const current = previous
+    .catch(() => {
+      // Swallow previous job failure so the next queued job still runs
+    })
+    .then(async () => {
+      if (!acceptingJobs) {
+        throw new Error("Job queue stopped during server shutdown");
+      }
+      markJobRunning(jobId);
+      try {
+        const result = await runOpenCodeJob(input);
+        if (result.exitCode === 0 && result.summary.errors.length === 0) {
+          markJobCompleted(jobId, result.workspaceDir);
+        } else {
+          markJobFailed(
+            jobId,
+            result.summary.errors.join("\n") || `OpenCode exited with code ${result.exitCode}`
+          );
+        }
+        return result;
+      } catch (err) {
+        markJobFailed(jobId, err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    });
+
+  // Track this job as the new tail, and clean up the Map entry once it finishes
+  const cleanup = current.finally(() => {
+    if (projectQueues.get(key) === cleanup) {
+      projectQueues.delete(key);
+    }
+  });
+
+  projectQueues.set(key, cleanup);
+
+  return { position, promise: current };
+}
+
+export function stopJobQueue(): void {
+  acceptingJobs = false;
+}
+
+export function recoverQueuedJobs(): number {
+  const jobs = listQueuedJobs();
+  for (const job of jobs) {
+    enqueueOpenCodeJob(
+      {
+        projectName: job.projectName,
+        prompt: job.prompt,
+        ...(job.sessionId !== null ? { sessionId: job.sessionId } : {}),
+      },
+      job.jobId
+    );
+  }
+  return jobs.length;
+}

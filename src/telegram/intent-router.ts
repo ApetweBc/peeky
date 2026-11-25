@@ -1,4 +1,4 @@
-import { listProjectSessions } from "./session-store.js";
+import { listProjectSessions } from "../persistence/session-store.js";
 
 export type RoutedIntent =
   | { type: "list" }

@@ -2,16 +2,16 @@ import {
   getProjectSession,
   listProjectSessions,
   saveProjectSession,
-} from "./session-store.js";
+} from "../persistence/session-store.js";
 
-import { enqueueOpenCodeJob } from "./job-queue.js";
+import { enqueueOpenCodeJob } from "../jobs/queue.js";
 import { parseChatCommand } from "./command-parser.js";
 import {
   getConversation,
   updateConversation,
-} from "./conversation-store.js";
+} from "../persistence/conversation-store.js";
 import { routeNaturalLanguageMessage } from "./intent-router.js";
-import { sendJobNotification } from "./notify.js";
+import { sendJobNotification } from "../notifications/notify.js";
 
 interface TelegramUpdate {
   update_id: number;
@@ -23,7 +23,7 @@ interface TelegramUpdate {
   };
 }
 
-export function startTelegramPoller(): void {
+export function startTelegramPoller(signal: AbortSignal): void {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const allowedChatId = process.env.TELEGRAM_CHAT_ID;
 
@@ -54,14 +54,54 @@ export function startTelegramPoller(): void {
     return projects.find((project) => project.projectName.toLowerCase() === normalized);
   };
 
+  const dropPendingUpdates = async (): Promise<void> => {
+    let drainOffset = 0;
+    let discarded = 0;
+
+    while (!signal.aborted) {
+      const url =
+        `https://api.telegram.org/bot${token}/getUpdates` +
+        `?timeout=0&limit=100&offset=${drainOffset}`;
+      const res = await fetch(url, { signal });
+      if (!res.ok) {
+        throw new Error(`Telegram startup drain failed (${res.status})`);
+      }
+
+      const data = (await res.json()) as { result?: TelegramUpdate[] };
+      const updates = data.result ?? [];
+      if (updates.length === 0) break;
+
+      discarded += updates.length;
+      drainOffset = (updates.at(-1)?.update_id ?? drainOffset - 1) + 1;
+    }
+
+    offset = drainOffset;
+    if (discarded > 0) {
+      console.log(`Discarded ${discarded} pending Telegram update(s) on startup`);
+    }
+  };
+
   const poll = async () => {
-    while (true) {
+    while (!signal.aborted) {
       try {
-      const url = `https://api.telegram.org/bot${token}/getUpdates?timeout=25&offset=${offset}`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = (await res.json()) as { result?: TelegramUpdate[] };
-        for (const update of data.result ?? []) {
+        await dropPendingUpdates();
+        break;
+      } catch (err) {
+        if (!signal.aborted) {
+          console.error("Telegram startup drain error:", err);
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+      }
+    }
+
+    while (!signal.aborted) {
+      try {
+        const url = `https://api.telegram.org/bot${token}/getUpdates?timeout=25&offset=${offset}`;
+        const res = await fetch(url, { signal });
+        if (res.ok) {
+          const data = (await res.json()) as { result?: TelegramUpdate[] };
+          for (const update of data.result ?? []) {
+            if (signal.aborted) break;
           offset = update.update_id + 1;
           const msg = update.message;
           if (!msg?.text) continue;
@@ -218,7 +258,9 @@ export function startTelegramPoller(): void {
         }
       }
       } catch (err) {
-        console.error("Telegram poller error:", err);
+        if (!signal.aborted) {
+          console.error("Telegram poller error:", err);
+        }
       }
 
       // Avoid a tight retry loop if Telegram is unavailable.

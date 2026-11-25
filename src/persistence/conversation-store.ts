@@ -1,5 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
-import path from "node:path";
+import { database } from "./database.js";
 
 export interface ConversationState {
   chatId: string;
@@ -16,18 +15,6 @@ type ConversationRow = {
   pending_prompt: string | null;
   updated_at: string;
 };
-
-const database = new DatabaseSync(path.resolve("peeky.sqlite"));
-
-database.exec(`
-  CREATE TABLE IF NOT EXISTS conversations (
-    chat_id TEXT PRIMARY KEY,
-    active_project TEXT,
-    active_session_id TEXT,
-    pending_prompt TEXT,
-    updated_at TEXT NOT NULL
-  )
-`);
 
 export function getConversation(chatId: string): ConversationState {
   const row = database
