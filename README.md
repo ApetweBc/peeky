@@ -110,7 +110,7 @@ a Peeky rebuild; changing environment variables requires a Peeky restart.
 
 ## Extensibility
 
-- Set `PEEKY_EVENT_WEBHOOK_URL` to receive JSON job lifecycle events (`job.started`, `job.completed`, `job.failed`, `job.error`).
+- Set `PEEKY_EVENT_WEBHOOK_URL` to receive JSON job lifecycle events (`job.started`, `job.completed`, `job.failed`, `job.error`). Optional: `PEEKY_EVENT_WEBHOOK_SECRET` (HMAC SHA-256 via `X-Peeky-Timestamp`/`X-Peeky-Signature`), `PEEKY_EVENT_WEBHOOK_TIMEOUT_MS` (default 5000), `PEEKY_EVENT_WEBHOOK_RETRIES` (default 2).
 - Set `PEEKY_CUSTOM_COMMANDS_PATH` (default `data/custom-commands.json`) to define custom Telegram commands. Example:
 
 ```json
