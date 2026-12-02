@@ -108,6 +108,11 @@ provider login or API-key setup. The exact model identifier is provider
 specific. Changing `opencode.json` applies to the next job and does not require
 a Peeky rebuild; changing environment variables requires a Peeky restart.
 
+## Extensibility
+
+- Set `PEEKY_EVENT_WEBHOOK_URL` to receive JSON job lifecycle events (`job.started`, `job.completed`, `job.failed`, `job.error`).
+- Set `PEEKY_CUSTOM_COMMANDS_PATH` (default `data/custom-commands.json`) to define custom command prompts (foundation for plugin/custom-command workflows).
+
 ## Telegram Commands
 
 Use these commands in the authorized chat:
