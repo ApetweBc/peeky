@@ -36,7 +36,11 @@ const activeProjects = new Map<string, ReturnType<typeof spawn>>();
 
 export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> {
   const safeProject = input.projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
-  const baseDir = input.baseDir ?? path.join(process.env.HOME ?? "", "projects");
+  const baseDir =
+    input.baseDir ??
+    path.resolve(
+      process.env.PEEKY_PROJECTS_DIR ?? path.join(process.env.HOME ?? "", "projects")
+    );
   const workspaceDir = path.join(baseDir, safeProject);
   const templatePath = path.resolve("opencode.json");
   const logPath = path.join(workspaceDir, "opencode-run.jsonl");
@@ -44,6 +48,12 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
 
   await fs.mkdir(workspaceDir, { recursive: true });
   await fs.copyFile(templatePath, path.join(workspaceDir, "opencode.json"));
+
+  const stateDir = path.resolve(
+    process.env.PEEKY_OPENCODE_STATE_DIR ??
+      path.join(path.resolve(process.env.PEEKY_DATA_DIR ?? "data"), "opencode-state")
+  );
+  await fs.mkdir(stateDir, { recursive: true });
 
   // Open VS Code to the target project folder without blocking the run
   const codeProcess = spawn("code", [workspaceDir], {
@@ -66,7 +76,11 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
       cwd: workspaceDir,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, PWD: workspaceDir },
+      env: {
+        ...process.env,
+        PWD: workspaceDir,
+        XDG_STATE_HOME: stateDir,
+      },
       signal: AbortSignal.timeout(timeoutMs),
     });
     activeChildren.add(child);

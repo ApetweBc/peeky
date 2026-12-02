@@ -114,17 +114,41 @@ Use these commands in the authorized chat:
 
 ```text
 /build project-name | Build a new feature...
+/build task description
+/continue project-name
+/continue task description
 /continue project-name | Continue implementing...
 /reply session-id | Send a follow-up to an OpenCode session
 /projects
 /status
+/health
+/delete project-name
+/delete project-name confirm
 /cancel
 /retry
 ```
 
+`/build <task>` without `|` treats the entire text as the task. Peeky asks once
+for a project name, then your next message starts the job. Names are normalized
+to lowercase kebab-case (`Clocktick` becomes `clocktick`, `clock tickt` becomes
+`clock-tickt`). Use `|` when you want to supply both name and task at once.
+
+`/continue clocktick` selects the existing project and then asks what to change.
+`/continue add a timer` treats the text as the task and asks which project to
+continue. `/continue clocktick | add a timer` supplies both at once. `/health`
+is an alias for `/status`. `/delete <project-name>` asks for confirmation;
+`/delete <project-name> confirm` deletes the workspace, saved session, job
+history, and conversation history for that project. Deletion is refused while
+the project has an active or queued job. Without a project name, `/delete` uses
+the active project for the confirmation prompt. Unknown or malformed slash
+commands return usage help instead of being routed as natural language.
+`/cancel` also clears any pending clarification.
+
 Natural-language messages can be used when the intent-router API key is
-configured. If a message is ambiguous, Peeky asks for clarification and keeps
-the pending request for the next message.
+configured. Peeky keeps the last few turns of each chat so follow-up answers are
+resolved against the question it just asked; it will not repeat questions you
+already answered. If a message is ambiguous, Peeky asks one focused question and
+keeps the pending request for the next message.
 
 While Peeky is routing or running a job, Telegram shows its native animated
 `typing...` indicator. The indicator is refreshed periodically and stops when

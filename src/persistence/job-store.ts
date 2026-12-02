@@ -106,3 +106,8 @@ export function listQueuedJobs(): PersistedJob[] {
     .all() as unknown as JobRow[];
   return rows.map(mapJob);
 }
+
+export function deleteJobsForProject(projectName: string): number {
+  const result = database.prepare("DELETE FROM jobs WHERE project_name = ?").run(projectName);
+  return Number(result.changes);
+}

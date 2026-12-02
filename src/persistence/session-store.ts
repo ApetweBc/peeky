@@ -104,3 +104,40 @@ export async function listProjectSessions(): Promise<ProjectSessionRecord[]> {
     .all() as unknown as SessionRow[];
   return rows.map(mapSession);
 }
+
+export async function deleteProjectSession(
+  projectName: string
+): Promise<ProjectSessionRecord | null> {
+  const existing = await getProjectSession(projectName);
+  if (!existing) return null;
+  database.prepare("DELETE FROM sessions WHERE project_name = ?").run(projectName);
+  return existing;
+}
+
+export function getProjectWorkspacePath(projectName: string): string {
+  const safeProject = projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const baseDir = path.resolve(
+    process.env.PEEKY_PROJECTS_DIR ?? path.join(process.env.HOME ?? "", "projects")
+  );
+  return path.join(baseDir, safeProject);
+}
+
+export async function deleteProjectWorkspace(
+  projectName: string,
+  recordedWorkspaceDir?: string
+): Promise<boolean> {
+  const workspaceDir = getProjectWorkspacePath(projectName);
+  if (
+    recordedWorkspaceDir &&
+    path.resolve(recordedWorkspaceDir) !== path.resolve(workspaceDir)
+  ) {
+    throw new Error("Refusing to delete: recorded workspace path is outside the project directory");
+  }
+  try {
+    await fs.rm(workspaceDir, { recursive: true, force: true });
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+}
