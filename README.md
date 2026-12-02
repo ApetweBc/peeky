@@ -123,6 +123,7 @@ Use these commands in the authorized chat:
 /status
 /health
 /logs [project-name]
+/template [project-name] | <react|node|python|rust|go|clear>
 /model [project-name] | <provider/model>
 /model [project-name] | clear
 /diff [project-name]
@@ -154,9 +155,11 @@ return usage help instead of being routed as natural language.
 `/model` sets a per-project OpenCode model override (for example
 `/model clocktick | opencode/big-pickle` or `/model clocktick | openai/gpt-4o`).
 Use `/model [project] | clear` to fall back to `PEEKY_OPENCODE_MODEL` or the
-OpenCode default. `/status` shows the current default/active model. `/logs [project]` shows the
-latest job status and log tail. `/cancel` cancels a running job or a queued job
-for the active project.
+OpenCode default. `/template` sets a per-project starter template (React, Node, Python, Rust, Go)
+and prepends a template-specific prompt prefix to build/continue jobs. `/status`
+shows the current default/active model. `/logs [project]` shows the latest job
+status and log tail. `/cancel` cancels a running job or a queued job for the
+active project.
 
 `/diff`, `/commit`, `/rollback`, and `/pr` operate on the active project when no
 project name is supplied. Peeky creates a git branch per job in the project

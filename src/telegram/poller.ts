@@ -5,11 +5,14 @@ import {
   deleteProjectWorkspace,
   getProjectModel,
   getProjectSession,
+  getProjectTemplate,
   getProjectWorkspacePath,
   listProjectSessions,
   saveProjectSession,
   setProjectModel,
+  setProjectTemplate,
 } from "../persistence/session-store.js";
+import { applyTemplate, listTemplateIds } from "../templates/project-templates.js";
 import {
   deleteJobsForProject,
   getLatestJobForProject,
@@ -297,6 +300,41 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 await reply(
                   msg.chat.id,
                   `Latest job for ${projectName}: ${job.status}\n${job.error ? `Error: ${job.error}\n` : ""}\n${logTail}`
+                );
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (parsed?.type === "template") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (parsed.template === null) {
+                  const template = projectName ? await getProjectTemplate(projectName) : null;
+                  await reply(
+                    msg.chat.id,
+                    projectName
+                      ? `Template for ${projectName}: ${template ?? "none"}\nAvailable: ${listTemplateIds().join(", ")}`
+                      : `Use /template [project-name] | <${listTemplateIds().join("|")}|clear>.`
+                  );
+                  stopTypingIndicator();
+                  continue;
+                }
+                if (!projectName) {
+                  await reply(msg.chat.id, "Which project should I set the template for? Use /template <project> | <template>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const template = parsed.template || null;
+                if (template && !listTemplateIds().includes(template)) {
+                  await reply(msg.chat.id, `Unknown template "${template}". Available: ${listTemplateIds().join(", ")}`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                await setProjectTemplate(projectName, template);
+                await reply(
+                  msg.chat.id,
+                  template
+                    ? `Set template for ${projectName} to ${template}.`
+                    : `Cleared template for ${projectName}.`
                 );
                 stopTypingIndicator();
                 continue;
@@ -697,9 +735,11 @@ export function startTelegramPoller(signal: AbortSignal): void {
               };
 
                const model = await getProjectModel(resolvedCommand.projectName);
+               const template = await getProjectTemplate(resolvedCommand.projectName);
+               const prompt = applyTemplate(template, resolvedCommand.prompt);
                const { position, promise } = enqueueOpenCodeJob({
                  projectName: resolvedCommand.projectName,
-                 prompt: resolvedCommand.prompt,
+                 prompt,
                  mode: resolvedCommand.mode,
                  onProgress: updateProgress,
                  ...(sessionId !== undefined ? { sessionId } : {}),
@@ -725,11 +765,13 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 .then(async (result) => {
                    if (result.summary.sessionId && resolvedCommand.mode !== "reply") {
                      const model = await getProjectModel(resolvedCommand.projectName);
+                     const template = await getProjectTemplate(resolvedCommand.projectName);
                      await saveProjectSession({
                        projectName: resolvedCommand.projectName,
                        sessionId: result.summary.sessionId,
                        workspaceDir: result.workspaceDir,
                        model,
+                       template,
                      });
 
                     updateConversation(senderChatId, {

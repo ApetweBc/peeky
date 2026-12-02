@@ -5,6 +5,7 @@ export type ParsedChatCommand =
   | { type: "commit"; projectName: string | null; message: string | null }
   | { type: "pr"; projectName: string | null; title: string | null }
   | { type: "model"; projectName: string | null; model: string | null }
+  | { type: "template"; projectName: string | null; template: string | null }
   | { type: "delete"; projectName: string | null }
   | { type: "delete-confirm"; projectName: string }
   | { type: "help"; message: string }
@@ -24,7 +25,7 @@ export type ParsedChatCommand =
     };
 
 function unknownCommandHelp(command: string): string {
-  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /logs, /diff, /commit, /rollback, /pr, /model, /delete, /cancel, or /retry.`;
+  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /logs, /diff, /commit, /rollback, /pr, /model, /template, /delete, /cancel, or /retry.`;
 }
 
 function syntaxHelp(
@@ -39,6 +40,7 @@ function syntaxHelp(
     | "pr"
     | "model"
     | "logs"
+    | "template"
 ): string {
   if (command === "reply") return "Use /reply <session-id> | <prompt>.";
   if (command === "delete")
@@ -50,6 +52,8 @@ function syntaxHelp(
   if (command === "model")
     return "Use /model [project-name] | <provider/model> or /model [project-name] | clear.";
   if (command === "logs") return "Use /logs [project-name].";
+  if (command === "template")
+    return "Use /template [project-name] | <react|node|python|rust|go|clear>.";
   return `Use /${command} <project> | <prompt>, or /${command} <text>.`;
 }
 
@@ -107,6 +111,20 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
   if (lower.startsWith("/logs ")) {
     const projectName = text.slice("/logs ".length).trim();
     return projectName ? { type: "logs", projectName } : { type: "help", message: syntaxHelp("logs") };
+  }
+
+  if (lower === "/template") return { type: "template", projectName: null, template: null };
+  if (lower.startsWith("/template ")) {
+    const rest = text.slice("/template ".length).trim();
+    if (rest.includes("|")) {
+      const [projectRaw, ...tplParts] = rest.split("|");
+      const projectName = projectRaw?.trim() || null;
+      const tplRaw = tplParts.join("|").trim().toLowerCase();
+      if (!tplRaw) return { type: "help", message: syntaxHelp("template") };
+      return { type: "template", projectName, template: tplRaw === "clear" ? "" : tplRaw };
+    }
+    const tplRaw = rest.toLowerCase();
+    return { type: "template", projectName: null, template: tplRaw === "clear" ? "" : tplRaw };
   }
 
   if (lower === "/model") return { type: "model", projectName: null, model: null };

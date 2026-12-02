@@ -80,6 +80,7 @@ function ensureSessionColumn(name: string): void {
 }
 
 ensureSessionColumn("model");
+ensureSessionColumn("template");
 
 database.exec(`
   UPDATE conversations
