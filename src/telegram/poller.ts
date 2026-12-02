@@ -432,7 +432,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                   continue;
                 }
 
-                await deleteProjectWorkspace(projectName, session?.workspaceDir);
+                const deletedWorkspace = await deleteProjectWorkspace(projectName, session?.workspaceDir);
                 const deletedSession = await deleteProjectSession(projectName);
                 const deletedJobs = deleteJobsForProject(projectName);
                 const deletedConversations = deleteProjectConversationData(projectName);
@@ -444,8 +444,8 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 }
                 await reply(
                   msg.chat.id,
-                  `Deleted "${projectName}" and all saved data:\n` +
-                    `- Workspace: ${workspaceExists ? "removed" : "not present"}\n` +
+                  `Deleted "${projectName}" and moved data to trash:\n` +
+                    `- Workspace: ${deletedWorkspace.removed ? `moved to ${deletedWorkspace.trashedTo}` : "not present"}\n` +
                     `- Session: ${deletedSession ? "removed" : "not present"}\n` +
                     `- Job history: ${deletedJobs} record(s)\n` +
                     `- Conversation history: ${deletedConversations} chat(s)`

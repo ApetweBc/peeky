@@ -147,10 +147,17 @@ export function getProjectWorkspacePath(projectName: string): string {
   return path.join(baseDir, safeProject);
 }
 
+function getTrashDir(): string {
+  return path.resolve(
+    process.env.PEEKY_TRASH_DIR ??
+      path.join(path.resolve(process.env.PEEKY_DATA_DIR ?? "data"), "trash")
+  );
+}
+
 export async function deleteProjectWorkspace(
   projectName: string,
   recordedWorkspaceDir?: string
-): Promise<boolean> {
+): Promise<{ removed: boolean; trashedTo: string | null }> {
   const workspaceDir = getProjectWorkspacePath(projectName);
   if (
     recordedWorkspaceDir &&
@@ -159,10 +166,19 @@ export async function deleteProjectWorkspace(
     throw new Error("Refusing to delete: recorded workspace path is outside the project directory");
   }
   try {
-    await fs.rm(workspaceDir, { recursive: true, force: true });
-    return true;
+    await fs.access(workspaceDir);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { removed: false, trashedTo: null };
+    }
     throw err;
   }
+
+  const trashDir = getTrashDir();
+  await fs.mkdir(trashDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const safeProject = projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const trashedTo = path.join(trashDir, `${safeProject}-${stamp}`);
+  await fs.rename(workspaceDir, trashedTo);
+  return { removed: true, trashedTo };
 }

@@ -144,11 +144,13 @@ to lowercase kebab-case (`Clocktick` becomes `clocktick`, `clock tickt` becomes
 `/continue add a timer` treats the text as the task and asks which project to
 continue. `/continue clocktick | add a timer` supplies both at once. `/health`
 is an alias for `/status`. `/delete <project-name>` asks for confirmation;
-`/delete <project-name> confirm` deletes the workspace, saved session, job
-history, and conversation history for that project. Deletion is refused while
-the project has an active or queued job. Without a project name, `/delete` uses
-the active project for the confirmation prompt. Unknown or malformed slash
-commands return usage help instead of being routed as natural language.
+`/delete <project-name> confirm` moves the workspace to `PEEKY_DATA_DIR/trash`
+(or `PEEKY_TRASH_DIR`), then deletes the saved session, job history, and
+conversation history for that project. Deletion is refused while the project has
+an active or queued job. Without a project name, `/delete` uses the active
+project for the confirmation prompt. All workspace operations are restricted to
+`PEEKY_PROJECTS_DIR` (default `~/projects`). Unknown or malformed slash commands
+return usage help instead of being routed as natural language.
 `/model` sets a per-project OpenCode model override (for example
 `/model clocktick | opencode/big-pickle` or `/model clocktick | openai/gpt-4o`).
 Use `/model [project] | clear` to fall back to `PEEKY_OPENCODE_MODEL` or the
