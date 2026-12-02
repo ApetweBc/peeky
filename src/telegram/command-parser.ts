@@ -1,5 +1,5 @@
 export type ParsedChatCommand =
-  | { type: "list" | "status" | "cancel" | "retry" }
+  | { type: "list" | "status" | "cancel" | "retry" | "commands" }
   | { type: "logs"; projectName: string | null }
   | { type: "diff"; projectName: string | null }
   | { type: "rollback"; projectName: string | null; confirm: boolean }
@@ -26,7 +26,7 @@ export type ParsedChatCommand =
     };
 
 function unknownCommandHelp(command: string): string {
-  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /logs, /diff, /commit, /rollback, /pr, /model, /template, /delete, /cancel, or /retry.`;
+  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /logs, /diff, /commit, /rollback, /pr, /model, /template, /delete, /cancel, /retry, or /commands.`;
 }
 
 function syntaxHelp(
@@ -66,6 +66,7 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
   if (lower === "/status" || lower === "/health") return { type: "status" };
   if (lower === "/cancel") return { type: "cancel" };
   if (lower === "/retry") return { type: "retry" };
+  if (lower === "/commands") return { type: "commands" };
 
   if (lower === "/diff") return { type: "diff", projectName: null };
   if (lower.startsWith("/diff ")) {

@@ -13,6 +13,7 @@ import {
   setProjectTemplate,
 } from "../persistence/session-store.js";
 import { applyTemplate, listTemplateIds } from "../templates/project-templates.js";
+import { loadCustomCommands } from "../extensibility/custom-commands.js";
 import {
   deleteJobsForProject,
   getLatestJobForProject,
@@ -63,7 +64,7 @@ interface TelegramUpdate {
 }
 
 type CommandIntent =
-  | { type: "list" | "status" | "cancel" | "retry" }
+  | { type: "list" | "status" | "cancel" | "retry" | "commands" }
   | {
       type: "run";
       mode: "build" | "continue" | "reply";
@@ -258,6 +259,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
             try {
               const parsed = parseChatCommand(messageText);
+              const customCommands = await loadCustomCommands();
               const knownProjects: KnownProject[] = (await listProjectSessions()).map(
                 (project) => ({
                   projectName: project.projectName,
@@ -265,12 +267,39 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 })
               );
 
+              let resolvedCommand: CommandIntent | null = null;
+
               if (parsed) resetPending(senderChatId);
 
-              if (parsed?.type === "help") {
-                await reply(msg.chat.id, parsed.message);
+              if (parsed?.type === "commands") {
+                await reply(
+                  msg.chat.id,
+                  customCommands.length === 0
+                    ? "No custom commands configured. Set PEEKY_CUSTOM_COMMANDS_PATH or create data/custom-commands.json."
+                    : `Custom commands:\n${customCommands.map((c) => `/${c.name}${c.projectName ? ` (${c.projectName})` : ""}`).join("\n")}`
+                );
                 stopTypingIndicator();
                 continue;
+              }
+
+              if (parsed?.type === "help") {
+                const command = messageText.trim().split(/\s+/)[0]?.toLowerCase().replace(/^\//, "") ?? "";
+                const custom = customCommands.find((c) => c.name === command);
+                if (custom) {
+                  const extra = messageText.trim().slice(command.length + 1).trim();
+                  const projectName = custom.projectName ?? conversation.activeProject;
+                  if (!projectName) {
+                    await reply(msg.chat.id, `Which project should I run /${custom.name} for? Set an active project or add projectName in custom commands config.`);
+                    stopTypingIndicator();
+                    continue;
+                  }
+                  const prompt = extra ? `${custom.prompt}\n\nAdditional context:\n${extra}` : custom.prompt;
+                  resolvedCommand = { type: "run", mode: "continue", projectName, prompt };
+                } else {
+                  await reply(msg.chat.id, parsed.message);
+                  stopTypingIndicator();
+                  continue;
+                }
               }
 
               if (parsed?.type === "logs") {
@@ -499,7 +528,6 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 continue;
               }
 
-              let resolvedCommand: CommandIntent | null = null;
               if (
                 parsed?.type === "list" ||
                 parsed?.type === "status" ||

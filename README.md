@@ -111,7 +111,19 @@ a Peeky rebuild; changing environment variables requires a Peeky restart.
 ## Extensibility
 
 - Set `PEEKY_EVENT_WEBHOOK_URL` to receive JSON job lifecycle events (`job.started`, `job.completed`, `job.failed`, `job.error`).
-- Set `PEEKY_CUSTOM_COMMANDS_PATH` (default `data/custom-commands.json`) to define custom command prompts (foundation for plugin/custom-command workflows).
+- Set `PEEKY_CUSTOM_COMMANDS_PATH` (default `data/custom-commands.json`) to define custom Telegram commands. Example:
+
+```json
+[
+  {
+    "name": "review",
+    "prompt": "Review this project for bugs, missing tests, and security issues.",
+    "projectName": "optional-project"
+  }
+]
+```
+
+Use `/commands` to list them. Running `/review focus on auth` executes the configured prompt and appends extra context. Custom commands never override built-in commands.
 
 ## Telegram Commands
 
@@ -128,6 +140,7 @@ Use these commands in the authorized chat:
 /status
 /health
 /logs [project-name]
+/commands
 /template [project-name] | <react|node|python|rust|go|clear>
 /model [project-name] | <provider/model>
 /model [project-name] | clear

@@ -145,6 +145,10 @@ test("/template parses set, clear, and query", () => {
   });
 });
 
+test("/commands parses", () => {
+  assert.deepEqual(parseChatCommand("/commands"), { type: "commands" });
+});
+
 test("/model parses set, clear, and query", () => {
   assert.deepEqual(parseChatCommand("/model clocktick | opencode/big-pickle"), {
     type: "model",
