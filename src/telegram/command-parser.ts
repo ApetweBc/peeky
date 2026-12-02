@@ -1,6 +1,6 @@
 export type ParsedChatCommand =
   | { type: "list" | "status" | "cancel" | "retry" | "commands" }
-  | { type: "logs"; projectName: string | null }
+  | { type: "logs" | "history"; projectName: string | null }
   | { type: "diff"; projectName: string | null }
   | { type: "rollback"; projectName: string | null; confirm: boolean }
   | { type: "commit"; projectName: string | null; message: string | null }
@@ -26,7 +26,7 @@ export type ParsedChatCommand =
     };
 
 function unknownCommandHelp(command: string): string {
-  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /logs, /diff, /commit, /rollback, /pr, /model, /template, /delete, /cancel, /retry, or /commands.`;
+  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /logs, /history, /diff, /commit, /rollback, /pr, /model, /template, /delete, /cancel, /retry, or /commands.`;
 }
 
 function syntaxHelp(
@@ -41,6 +41,7 @@ function syntaxHelp(
     | "pr"
     | "model"
     | "logs"
+    | "history"
     | "template"
 ): string {
   if (command === "reply") return "Use /reply <session-id> | <prompt>.";
@@ -53,6 +54,7 @@ function syntaxHelp(
   if (command === "model")
     return "Use /model [project-name] | <provider/model> or /model [project-name] | clear.";
   if (command === "logs") return "Use /logs [project-name].";
+  if (command === "history") return "Use /history [project-name].";
   if (command === "template")
     return "Use /template [project-name] | <react|node|python|rust|go|clear>.";
   return `Use /${command} <project> | <prompt>, or /${command} <text>.`;
@@ -116,6 +118,12 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
   if (lower.startsWith("/logs ")) {
     const projectName = text.slice("/logs ".length).trim();
     return projectName ? { type: "logs", projectName } : { type: "help", message: syntaxHelp("logs") };
+  }
+
+  if (lower === "/history") return { type: "history", projectName: null };
+  if (lower.startsWith("/history ")) {
+    const projectName = text.slice("/history ".length).trim();
+    return projectName ? { type: "history", projectName } : { type: "help", message: syntaxHelp("history") };
   }
 
   if (lower === "/template") return { type: "template", projectName: null, template: null };

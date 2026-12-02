@@ -127,6 +127,14 @@ test("/logs parses project or active project", () => {
   assert.deepEqual(parseChatCommand("/logs"), { type: "logs", projectName: null });
 });
 
+test("/history parses project or active project", () => {
+  assert.deepEqual(parseChatCommand("/history clocktick"), {
+    type: "history",
+    projectName: "clocktick",
+  });
+  assert.deepEqual(parseChatCommand("/history"), { type: "history", projectName: null });
+});
+
 test("/template parses set, clear, and query", () => {
   assert.deepEqual(parseChatCommand("/template clocktick | rust"), {
     type: "template",

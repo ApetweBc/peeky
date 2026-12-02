@@ -17,6 +17,7 @@ import { loadCustomCommands } from "../extensibility/custom-commands.js";
 import {
   deleteJobsForProject,
   getLatestJobForProject,
+  listJobsForProject,
   markQueuedJobCancelled,
 } from "../persistence/job-store.js";
 import {
@@ -330,6 +331,29 @@ export function startTelegramPoller(signal: AbortSignal): void {
                   msg.chat.id,
                   `Latest job for ${projectName}: ${job.status}\n${job.error ? `Error: ${job.error}\n` : ""}\n${logTail}`
                 );
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (parsed?.type === "history") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (!projectName) {
+                  await reply(msg.chat.id, "Which project should I show history for? Use /history <project>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const jobs = listJobsForProject(projectName, 10);
+                if (jobs.length === 0) {
+                  await reply(msg.chat.id, `No job history found for ${projectName}.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                const lines = jobs.map((j, i) => {
+                  const when = j.createdAt.slice(0, 16).replace("T", " ");
+                  const err = j.error ? ` - ${j.error.slice(0, 60)}` : "";
+                  return `${i + 1}. ${j.status} ${when}${err}`;
+                });
+                await reply(msg.chat.id, `Job history for ${projectName}:\n${lines.join("\n")}`);
                 stopTypingIndicator();
                 continue;
               }

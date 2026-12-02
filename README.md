@@ -140,6 +140,7 @@ Use these commands in the authorized chat:
 /status
 /health
 /logs [project-name]
+/history [project-name]
 /commands
 /template [project-name] | <react|node|python|rust|go|clear>
 /model [project-name] | <provider/model>

@@ -114,6 +114,13 @@ export function getLatestJobForProject(projectName: string): PersistedJob | null
   return row ? mapJob(row) : null;
 }
 
+export function listJobsForProject(projectName: string, limit = 10): PersistedJob[] {
+  const rows = database
+    .prepare("SELECT * FROM jobs WHERE project_name = ? ORDER BY created_at DESC LIMIT ?")
+    .all(projectName, limit) as unknown as JobRow[];
+  return rows.map(mapJob);
+}
+
 export function markQueuedJobCancelled(jobId: string): number {
   const result = database
     .prepare(`
