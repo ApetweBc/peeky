@@ -1,7 +1,8 @@
 export type ParsedChatCommand =
   | { type: "list" | "status" | "cancel" | "retry" }
   | { type: "logs"; projectName: string | null }
-  | { type: "diff" | "rollback"; projectName: string | null }
+  | { type: "diff"; projectName: string | null }
+  | { type: "rollback"; projectName: string | null; confirm: boolean }
   | { type: "commit"; projectName: string | null; message: string | null }
   | { type: "pr"; projectName: string | null; title: string | null }
   | { type: "model"; projectName: string | null; model: string | null }
@@ -47,7 +48,7 @@ function syntaxHelp(
     return "Use /delete <project-name>. Add `confirm` to delete now: /delete <project-name> confirm.";
   if (command === "diff") return "Use /diff [project-name].";
   if (command === "commit") return "Use /commit [project-name] | <message>.";
-  if (command === "rollback") return "Use /rollback [project-name].";
+  if (command === "rollback") return "Use /rollback <project-name> confirm.";
   if (command === "pr") return "Use /pr [project-name] | [title].";
   if (command === "model")
     return "Use /model [project-name] | <provider/model> or /model [project-name] | clear.";
@@ -72,11 +73,14 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
     return projectName ? { type: "diff", projectName } : { type: "help", message: syntaxHelp("diff") };
   }
 
-  if (lower === "/rollback") return { type: "rollback", projectName: null };
+  if (lower === "/rollback") return { type: "rollback", projectName: null, confirm: false };
   if (lower.startsWith("/rollback ")) {
-    const projectName = text.slice("/rollback ".length).trim();
+    const rest = text.slice("/rollback ".length).trim();
+    const match = rest.match(/^(.+?)(?:\s+(confirm))?$/i);
+    const projectName = match?.[1]?.trim() ?? "";
+    const confirm = (match?.[2] ?? "").toLowerCase() === "confirm";
     return projectName
-      ? { type: "rollback", projectName }
+      ? { type: "rollback", projectName, confirm }
       : { type: "help", message: syntaxHelp("rollback") };
   }
 

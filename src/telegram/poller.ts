@@ -407,13 +407,20 @@ export function startTelegramPoller(signal: AbortSignal): void {
                       : `Commit failed for ${projectName}:\n${result.stderr || result.stdout}`
                   );
                 } else if (parsed.type === "rollback") {
-                  const result = await rollbackChanges(workspaceDir);
-                  await reply(
-                    msg.chat.id,
-                    result.ok
-                      ? `Rolled back ${projectName}:\n${result.stdout}`
-                      : `Rollback failed for ${projectName}:\n${result.stderr || result.stdout}`
-                  );
+                  if (!parsed.confirm) {
+                    await reply(
+                      msg.chat.id,
+                      `Rollback discards uncommitted/stashed working tree changes for "${projectName}". Confirm with: /rollback ${projectName} confirm`
+                    );
+                  } else {
+                    const result = await rollbackChanges(workspaceDir);
+                    await reply(
+                      msg.chat.id,
+                      result.ok
+                        ? `Rolled back ${projectName}:\n${result.stdout}`
+                        : `Rollback failed for ${projectName}:\n${result.stderr || result.stdout}`
+                    );
+                  }
                 } else if (parsed.type === "pr") {
                   const result = await createPullRequest(workspaceDir, parsed.title ?? undefined);
                   await reply(

@@ -170,7 +170,8 @@ test("/model parses set, clear, and query", () => {
 
 test("/diff, /rollback, /commit, /pr parse project and args", () => {
   assert.deepEqual(parseChatCommand("/diff clocktick"), { type: "diff", projectName: "clocktick" });
-  assert.deepEqual(parseChatCommand("/rollback clocktick"), { type: "rollback", projectName: "clocktick" });
+  assert.deepEqual(parseChatCommand("/rollback clocktick"), { type: "rollback", projectName: "clocktick", confirm: false });
+  assert.deepEqual(parseChatCommand("/rollback clocktick confirm"), { type: "rollback", projectName: "clocktick", confirm: true });
   assert.deepEqual(parseChatCommand("/commit clocktick | feat: add timer"), {
     type: "commit",
     projectName: "clocktick",
