@@ -130,6 +130,8 @@ Use `/commands` to list them. Running `/review focus on auth` executes the confi
 Use these commands in the authorized chat:
 
 ```text
+/help [command]
+/start
 /build project-name | Build a new feature...
 /build task description
 /continue project-name

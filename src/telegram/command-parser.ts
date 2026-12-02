@@ -9,7 +9,7 @@ export type ParsedChatCommand =
   | { type: "template"; projectName: string | null; template: string | null }
   | { type: "delete"; projectName: string | null }
   | { type: "delete-confirm"; projectName: string }
-  | { type: "help"; message: string }
+  | { type: "help"; message: string; topic?: string }
   | {
       type: "collect";
       mode: "build" | "continue";
@@ -26,7 +26,38 @@ export type ParsedChatCommand =
     };
 
 function unknownCommandHelp(command: string): string {
-  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /logs, /history, /diff, /commit, /rollback, /pr, /model, /template, /delete, /cancel, /retry, or /commands.`;
+  return `Unknown command \`${command}\`. Use /help, /build, /continue, /reply, /projects, /status, /health, /logs, /history, /diff, /commit, /rollback, /pr, /model, /template, /delete, /cancel, /retry, or /commands.`;
+}
+
+export const COMMAND_HELP: Record<string, string> = {
+  build: "/build <project> | <prompt> or /build <prompt>",
+  continue: "/continue [project] | <prompt> or /continue <project>",
+  reply: "/reply <session-id> | <prompt>",
+  projects: "/projects",
+  status: "/status (alias: /health)",
+  logs: "/logs [project]",
+  history: "/history [project]",
+  template: "/template [project] | <react|node|python|rust|go|clear>",
+  model: "/model [project] | <provider/model> or /model [project] | clear",
+  diff: "/diff [project]",
+  commit: "/commit [project] | <message>",
+  rollback: "/rollback <project> confirm",
+  pr: "/pr [project] | [title]",
+  delete: "/delete <project> and /delete <project> confirm",
+  cancel: "/cancel",
+  retry: "/retry",
+  commands: "/commands (show custom commands)",
+};
+
+export function formatHelp(topic?: string): string {
+  if (topic) {
+    const key = topic.toLowerCase().replace(/^\//, "");
+    const entry = COMMAND_HELP[key];
+    if (entry) return `${entry}`;
+    return unknownCommandHelp(`/${key}`);
+  }
+  const lines = Object.entries(COMMAND_HELP).map(([, help]) => `• ${help}`);
+  return ["Available commands:", ...lines, "", "Use /help <command> for details."].join("\n");
 }
 
 function syntaxHelp(
@@ -63,6 +94,12 @@ function syntaxHelp(
 export function parseChatCommand(rawText: string): ParsedChatCommand | null {
   const text = rawText.trim();
   const lower = text.toLowerCase();
+
+  if (lower === "/help" || lower === "/start") return { type: "help", message: formatHelp() };
+  if (lower.startsWith("/help ")) {
+    const topic = text.slice("/help ".length).trim();
+    return topic ? { type: "help", message: formatHelp(topic), topic } : { type: "help", message: formatHelp() };
+  }
 
   if (lower === "/projects") return { type: "list" };
   if (lower === "/status" || lower === "/health") return { type: "status" };

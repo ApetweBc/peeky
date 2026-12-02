@@ -157,6 +157,20 @@ test("/commands parses", () => {
   assert.deepEqual(parseChatCommand("/commands"), { type: "commands" });
 });
 
+test("/help and /start show command list", () => {
+  const help = parseChatCommand("/help");
+  assert.equal(help?.type, "help");
+  assert.match((help as { message: string }).message, /Available commands:/);
+  assert.match((help as { message: string }).message, /\/build/);
+  assert.deepEqual(parseChatCommand("/start"), parseChatCommand("/help"));
+});
+
+test("/help <command> shows command details", () => {
+  const help = parseChatCommand("/help rollback");
+  assert.equal(help?.type, "help");
+  assert.match((help as { message: string }).message, /\/rollback <project> confirm/);
+});
+
 test("/model parses set, clear, and query", () => {
   assert.deepEqual(parseChatCommand("/model clocktick | opencode/big-pickle"), {
     type: "model",
