@@ -119,6 +119,29 @@ test("bare /delete uses the active project and malformed forms return help", () 
   }
 });
 
+test("/model parses set, clear, and query", () => {
+  assert.deepEqual(parseChatCommand("/model clocktick | opencode/big-pickle"), {
+    type: "model",
+    projectName: "clocktick",
+    model: "opencode/big-pickle",
+  });
+  assert.deepEqual(parseChatCommand("/model clocktick | clear"), {
+    type: "model",
+    projectName: "clocktick",
+    model: "",
+  });
+  assert.deepEqual(parseChatCommand("/model opencode/big-pickle"), {
+    type: "model",
+    projectName: null,
+    model: "opencode/big-pickle",
+  });
+  assert.deepEqual(parseChatCommand("/model"), {
+    type: "model",
+    projectName: null,
+    model: null,
+  });
+});
+
 test("/diff, /rollback, /commit, /pr parse project and args", () => {
   assert.deepEqual(parseChatCommand("/diff clocktick"), { type: "diff", projectName: "clocktick" });
   assert.deepEqual(parseChatCommand("/rollback clocktick"), { type: "rollback", projectName: "clocktick" });

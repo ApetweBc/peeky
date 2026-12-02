@@ -15,6 +15,7 @@ export interface RunJobInput {
   baseDir?: string;
   timeoutMs?: number;
   mode?: "build" | "continue" | "reply";
+  model?: string;
   onProgress?: (message: string) => void;
 }
 
@@ -77,6 +78,10 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
   codeProcess.unref();
 
   const args = ["run", "--auto", "--format", "json"];
+  const model = input.model ?? process.env.PEEKY_OPENCODE_MODEL;
+  if (model) {
+    args.push("--model", model);
+  }
   if (input.sessionId) {
     args.push("--session", input.sessionId);
   }

@@ -71,6 +71,16 @@ ensureConversationColumn("pending_project");
 ensureConversationColumn("pending_question");
 ensureConversationColumn("pending_slot");
 
+function ensureSessionColumn(name: string): void {
+  const columns = database.prepare("PRAGMA table_info(sessions)").all() as Array<{
+    name: string;
+  }>;
+  if (columns.some((column) => column.name === name)) return;
+  database.exec(`ALTER TABLE sessions ADD COLUMN ${name} TEXT`);
+}
+
+ensureSessionColumn("model");
+
 database.exec(`
   UPDATE conversations
   SET pending_action = NULL,

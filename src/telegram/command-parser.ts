@@ -3,6 +3,7 @@ export type ParsedChatCommand =
   | { type: "diff" | "rollback"; projectName: string | null }
   | { type: "commit"; projectName: string | null; message: string | null }
   | { type: "pr"; projectName: string | null; title: string | null }
+  | { type: "model"; projectName: string | null; model: string | null }
   | { type: "delete"; projectName: string | null }
   | { type: "delete-confirm"; projectName: string }
   | { type: "help"; message: string }
@@ -22,11 +23,20 @@ export type ParsedChatCommand =
     };
 
 function unknownCommandHelp(command: string): string {
-  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /diff, /commit, /rollback, /pr, /delete, /cancel, or /retry.`;
+  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /diff, /commit, /rollback, /pr, /model, /delete, /cancel, or /retry.`;
 }
 
 function syntaxHelp(
-  command: "build" | "continue" | "reply" | "delete" | "diff" | "commit" | "rollback" | "pr"
+  command:
+    | "build"
+    | "continue"
+    | "reply"
+    | "delete"
+    | "diff"
+    | "commit"
+    | "rollback"
+    | "pr"
+    | "model"
 ): string {
   if (command === "reply") return "Use /reply <session-id> | <prompt>.";
   if (command === "delete")
@@ -35,6 +45,8 @@ function syntaxHelp(
   if (command === "commit") return "Use /commit [project-name] | <message>.";
   if (command === "rollback") return "Use /rollback [project-name].";
   if (command === "pr") return "Use /pr [project-name] | [title].";
+  if (command === "model")
+    return "Use /model [project-name] | <provider/model> or /model [project-name] | clear.";
   return `Use /${command} <project> | <prompt>, or /${command} <text>.`;
 }
 
@@ -86,6 +98,20 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
         : { type: "help", message: syntaxHelp("pr") };
     }
     return { type: "pr", projectName: rest, title: null };
+  }
+
+  if (lower === "/model") return { type: "model", projectName: null, model: null };
+  if (lower.startsWith("/model ")) {
+    const rest = text.slice("/model ".length).trim();
+    if (rest.includes("|")) {
+      const [projectRaw, ...modelParts] = rest.split("|");
+      const projectName = projectRaw?.trim() || null;
+      const modelRaw = modelParts.join("|").trim();
+      if (!modelRaw) return { type: "help", message: syntaxHelp("model") };
+      const model = modelRaw.toLowerCase() === "clear" ? "" : modelRaw;
+      return { type: "model", projectName, model };
+    }
+    return { type: "model", projectName: null, model: rest.toLowerCase() === "clear" ? "" : rest };
   }
 
   if (lower === "/delete") return { type: "delete", projectName: null };

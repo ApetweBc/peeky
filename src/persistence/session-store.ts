@@ -7,6 +7,7 @@ export interface ProjectSessionRecord {
   projectName: string;
   sessionId: string;
   workspaceDir: string;
+  model: string | null;
   updatedAt: string;
 }
 
@@ -14,6 +15,7 @@ type SessionRow = {
   project_name: string;
   session_id: string;
   workspace_dir: string;
+  model: string | null;
   updated_at: string;
 };
 
@@ -24,6 +26,7 @@ function mapSession(row: SessionRow): ProjectSessionRecord {
     projectName: row.project_name,
     sessionId: row.session_id,
     workspaceDir: row.workspace_dir,
+    model: row.model ?? null,
     updatedAt: row.updated_at,
   };
 }
@@ -74,19 +77,41 @@ export async function saveProjectSession(
 ): Promise<void> {
   database
     .prepare(`
-      INSERT INTO sessions (project_name, session_id, workspace_dir, updated_at)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO sessions (project_name, session_id, workspace_dir, model, updated_at)
+      VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(project_name) DO UPDATE SET
         session_id = excluded.session_id,
         workspace_dir = excluded.workspace_dir,
+        model = COALESCE(excluded.model, sessions.model),
         updated_at = excluded.updated_at
     `)
     .run(
       record.projectName,
       record.sessionId,
       record.workspaceDir,
+      record.model ?? null,
       new Date().toISOString()
     );
+}
+
+export async function setProjectModel(
+  projectName: string,
+  model: string | null
+): Promise<void> {
+  database
+    .prepare(`
+      INSERT INTO sessions (project_name, session_id, workspace_dir, model, updated_at)
+      VALUES (?, '', ?, ?, ?)
+      ON CONFLICT(project_name) DO UPDATE SET
+        model = excluded.model,
+        updated_at = excluded.updated_at
+    `)
+    .run(projectName, getProjectWorkspacePath(projectName), model, new Date().toISOString());
+}
+
+export async function getProjectModel(projectName: string): Promise<string | null> {
+  const session = await getProjectSession(projectName);
+  return session?.model ?? null;
 }
 
 export async function getProjectSession(

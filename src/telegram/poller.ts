@@ -3,10 +3,12 @@ import fs from "node:fs/promises";
 import {
   deleteProjectSession,
   deleteProjectWorkspace,
+  getProjectModel,
   getProjectSession,
   getProjectWorkspacePath,
   listProjectSessions,
   saveProjectSession,
+  setProjectModel,
 } from "../persistence/session-store.js";
 import { deleteJobsForProject } from "../persistence/job-store.js";
 import {
@@ -264,6 +266,36 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 continue;
               }
 
+              if (parsed?.type === "model") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (parsed.model === null) {
+                  const model = projectName ? await getProjectModel(projectName) : null;
+                  await reply(
+                    msg.chat.id,
+                    projectName
+                      ? `Model for ${projectName}: ${model ?? process.env.PEEKY_OPENCODE_MODEL ?? "OpenCode default"}`
+                      : "Use /model [project-name] | <provider/model> or /model [project-name] | clear."
+                  );
+                  stopTypingIndicator();
+                  continue;
+                }
+                if (!projectName) {
+                  await reply(msg.chat.id, "Which project should I set the model for? Use /model <project> | <provider/model>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const model = parsed.model || null;
+                await setProjectModel(projectName, model);
+                await reply(
+                  msg.chat.id,
+                  model
+                    ? `Set model for ${projectName} to ${model}.`
+                    : `Cleared model override for ${projectName}. Using default.`
+                );
+                stopTypingIndicator();
+                continue;
+              }
+
               if (
                 parsed?.type === "diff" ||
                 parsed?.type === "commit" ||
@@ -459,13 +491,17 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
               if (resolvedCommand?.type === "status") {
                 const jobs = getQueuedJobStatus();
+                const activeModel = conversation.activeProject
+                  ? await getProjectModel(conversation.activeProject)
+                  : null;
+                const modelLine = `Model: ${activeModel ?? process.env.PEEKY_OPENCODE_MODEL ?? "OpenCode default"}`;
                 await reply(
                   msg.chat.id,
                   jobs.length === 0
-                    ? "No active or queued jobs."
-                    : jobs
+                    ? `No active or queued jobs.\n${modelLine}`
+                    : `${jobs
                         .map((job) => `${job.running ? "🚀 Running" : "⏳ Queued"}: ${job.projectName}`)
-                        .join("\n")
+                        .join("\n")}\n${modelLine}`
                 );
                 stopTypingIndicator();
                 continue;
@@ -609,12 +645,14 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 }, 300);
               };
 
+               const model = await getProjectModel(resolvedCommand.projectName);
                const { position, promise } = enqueueOpenCodeJob({
                  projectName: resolvedCommand.projectName,
                  prompt: resolvedCommand.prompt,
                  mode: resolvedCommand.mode,
                  onProgress: updateProgress,
                  ...(sessionId !== undefined ? { sessionId } : {}),
+                 ...(model ? { model } : {}),
                });
 
               lastJobs.set(senderChatId, {
@@ -634,12 +672,15 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
               promise
                 .then(async (result) => {
-                  if (result.summary.sessionId && resolvedCommand.mode !== "reply") {
-                    await saveProjectSession({
-                      projectName: resolvedCommand.projectName,
-                      sessionId: result.summary.sessionId,
-                      workspaceDir: result.workspaceDir,
-                    });
+                   if (result.summary.sessionId && resolvedCommand.mode !== "reply") {
+                     const model = await getProjectModel(resolvedCommand.projectName);
+                     await saveProjectSession({
+                       projectName: resolvedCommand.projectName,
+                       sessionId: result.summary.sessionId,
+                       workspaceDir: result.workspaceDir,
+                       model,
+                     });
+
                     updateConversation(senderChatId, {
                       activeProject: resolvedCommand.projectName,
                       activeSessionId: result.summary.sessionId,
