@@ -19,6 +19,12 @@ import {
 
 import { enqueueOpenCodeJob, getQueuedJobStatus } from "../jobs/queue.js";
 import { stopProjectJob } from "../jobs/runner.js";
+import {
+  commitAllChanges,
+  createPullRequest,
+  getGitDiffSummary,
+  rollbackChanges,
+} from "../git/workflow.js";
 import { parseChatCommand, type ParsedChatCommand } from "./command-parser.js";
 import {
   clarificationForSlot,
@@ -258,6 +264,63 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 continue;
               }
 
+              if (
+                parsed?.type === "diff" ||
+                parsed?.type === "commit" ||
+                parsed?.type === "rollback" ||
+                parsed?.type === "pr"
+              ) {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (!projectName) {
+                  await reply(msg.chat.id, `Which project should I ${parsed.type}? Use /${parsed.type} <project>.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                const session = await getProjectSession(projectName);
+                const workspaceDir = session?.workspaceDir ?? getProjectWorkspacePath(projectName);
+                try {
+                  await fs.access(workspaceDir);
+                } catch {
+                  await reply(msg.chat.id, `No workspace found for "${projectName}".`);
+                  stopTypingIndicator();
+                  continue;
+                }
+
+                if (parsed.type === "diff") {
+                  const diff = await getGitDiffSummary(workspaceDir);
+                  await reply(msg.chat.id, diff);
+                } else if (parsed.type === "commit") {
+                  const message = parsed.message ?? `chore: update ${projectName}`;
+                  const result = await commitAllChanges(workspaceDir, message);
+                  await reply(
+                    msg.chat.id,
+                    result.ok
+                      ? result.committed
+                        ? `Committed ${projectName}:\n${result.stdout || message}`
+                        : `No changes to commit in ${projectName}.`
+                      : `Commit failed for ${projectName}:\n${result.stderr || result.stdout}`
+                  );
+                } else if (parsed.type === "rollback") {
+                  const result = await rollbackChanges(workspaceDir);
+                  await reply(
+                    msg.chat.id,
+                    result.ok
+                      ? `Rolled back ${projectName}:\n${result.stdout}`
+                      : `Rollback failed for ${projectName}:\n${result.stderr || result.stdout}`
+                  );
+                } else if (parsed.type === "pr") {
+                  const result = await createPullRequest(workspaceDir, parsed.title ?? undefined);
+                  await reply(
+                    msg.chat.id,
+                    result.ok
+                      ? `Pull request for ${projectName}:\n${result.stdout}`
+                      : `PR failed for ${projectName}:\n${result.stderr || result.stdout}`
+                  );
+                }
+                stopTypingIndicator();
+                continue;
+              }
+
               if (parsed?.type === "delete") {
                 const projectName = parsed.projectName ?? conversation.activeProject;
                 await reply(
@@ -323,8 +386,16 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 continue;
               }
 
-              let resolvedCommand: CommandIntent | null =
-                parsed?.type === "collect" ? null : parsed;
+              let resolvedCommand: CommandIntent | null = null;
+              if (
+                parsed?.type === "list" ||
+                parsed?.type === "status" ||
+                parsed?.type === "cancel" ||
+                parsed?.type === "retry" ||
+                parsed?.type === "run"
+              ) {
+                resolvedCommand = parsed;
+              }
 
               if (parsed?.type === "collect") {
                 let mode = parsed.mode;
@@ -538,12 +609,14 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 }, 300);
               };
 
-              const { position, promise } = enqueueOpenCodeJob({
-                projectName: resolvedCommand.projectName,
-                prompt: resolvedCommand.prompt,
-                onProgress: updateProgress,
-                ...(sessionId !== undefined ? { sessionId } : {}),
-              });
+               const { position, promise } = enqueueOpenCodeJob({
+                 projectName: resolvedCommand.projectName,
+                 prompt: resolvedCommand.prompt,
+                 mode: resolvedCommand.mode,
+                 onProgress: updateProgress,
+                 ...(sessionId !== undefined ? { sessionId } : {}),
+               });
+
               lastJobs.set(senderChatId, {
                 projectName: resolvedCommand.projectName,
                 prompt: resolvedCommand.prompt,
@@ -577,16 +650,18 @@ export function startTelegramPoller(signal: AbortSignal): void {
                     result.exitCode === 0 && result.summary.errors.length === 0
                       ? "completed"
                       : "failed";
-                  const payload: JobNotificationPayload = {
-                    projectName: resolvedCommand.projectName,
-                    workspaceDir: result.workspaceDir,
-                    status,
-                    exitCode: result.exitCode,
-                    sessionId: result.summary.sessionId,
-                    toolsUsed: result.summary.toolsUsed,
-                    finalText: result.summary.finalText,
-                    errors: result.summary.errors,
-                  };
+                   const payload: JobNotificationPayload = {
+                     projectName: resolvedCommand.projectName,
+                     workspaceDir: result.workspaceDir,
+                     gitBranch: result.gitBranch,
+                     status,
+                     exitCode: result.exitCode,
+                     errors: result.summary.errors,
+                     toolsUsed: result.summary.toolsUsed,
+                     finalText: result.summary.finalText,
+                     sessionId: result.summary.sessionId,
+                   };
+
 
                   try {
                     await sendJobNotification(payload);

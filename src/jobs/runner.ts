@@ -6,6 +6,7 @@ import {
   startSleepProtection,
   stopSleepProtection,
 } from "./sleep-prevention.js";
+import { createJobBranch } from "../git/workflow.js";
 
 export interface RunJobInput {
   projectName: string;
@@ -13,6 +14,7 @@ export interface RunJobInput {
   sessionId?: string;
   baseDir?: string;
   timeoutMs?: number;
+  mode?: "build" | "continue" | "reply";
   onProgress?: (message: string) => void;
 }
 
@@ -21,6 +23,7 @@ export interface RunJobResult {
   exitCode: number | null;
   logPath: string;
   rawOutput: string;
+  gitBranch: string | null;
   summary: ParsedRunSummary;
 }
 
@@ -48,6 +51,14 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
 
   await fs.mkdir(workspaceDir, { recursive: true });
   await fs.copyFile(templatePath, path.join(workspaceDir, "opencode.json"));
+
+  let gitBranch: string | null = null;
+  try {
+    gitBranch = await createJobBranch(workspaceDir, safeProject, input.mode ?? "continue");
+    if (gitBranch) input.onProgress?.(`Created git branch: ${gitBranch}`);
+  } catch (err) {
+    console.warn("Failed to create git branch:", err);
+  }
 
   const stateDir = path.resolve(
     process.env.PEEKY_OPENCODE_STATE_DIR ??
@@ -136,6 +147,7 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
           exitCode: code,
           logPath,
           rawOutput,
+          gitBranch,
           summary: parseOpenCodeJsonl(rawOutput),
         });
       } catch (err) {

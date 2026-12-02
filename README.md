@@ -122,6 +122,10 @@ Use these commands in the authorized chat:
 /projects
 /status
 /health
+/diff [project-name]
+/commit [project-name] | message
+/rollback [project-name]
+/pr [project-name] | [title]
 /delete project-name
 /delete project-name confirm
 /cancel
@@ -142,7 +146,11 @@ history, and conversation history for that project. Deletion is refused while
 the project has an active or queued job. Without a project name, `/delete` uses
 the active project for the confirmation prompt. Unknown or malformed slash
 commands return usage help instead of being routed as natural language.
-`/cancel` also clears any pending clarification.
+`/diff`, `/commit`, `/rollback`, and `/pr` operate on the active project when no
+project name is supplied. Peeky creates a git branch per job in the project
+workspace, shows branch names in completion notifications, and uses the local
+`git` and `gh` CLIs for commit/PR operations. `/cancel` also clears any pending
+clarification.
 
 Natural-language messages can be used when the intent-router API key is
 configured. Peeky keeps the last few turns of each chat so follow-up answers are

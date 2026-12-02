@@ -1,5 +1,8 @@
 export type ParsedChatCommand =
   | { type: "list" | "status" | "cancel" | "retry" }
+  | { type: "diff" | "rollback"; projectName: string | null }
+  | { type: "commit"; projectName: string | null; message: string | null }
+  | { type: "pr"; projectName: string | null; title: string | null }
   | { type: "delete"; projectName: string | null }
   | { type: "delete-confirm"; projectName: string }
   | { type: "help"; message: string }
@@ -19,16 +22,19 @@ export type ParsedChatCommand =
     };
 
 function unknownCommandHelp(command: string): string {
-  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /delete, /cancel, or /retry.`;
+  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /diff, /commit, /rollback, /pr, /delete, /cancel, or /retry.`;
 }
 
-function syntaxHelp(command: "build" | "continue" | "reply" | "delete"): string {
-  if (command === "reply") {
-    return "Use /reply <session-id> | <prompt>.";
-  }
-  if (command === "delete") {
+function syntaxHelp(
+  command: "build" | "continue" | "reply" | "delete" | "diff" | "commit" | "rollback" | "pr"
+): string {
+  if (command === "reply") return "Use /reply <session-id> | <prompt>.";
+  if (command === "delete")
     return "Use /delete <project-name>. Add `confirm` to delete now: /delete <project-name> confirm.";
-  }
+  if (command === "diff") return "Use /diff [project-name].";
+  if (command === "commit") return "Use /commit [project-name] | <message>.";
+  if (command === "rollback") return "Use /rollback [project-name].";
+  if (command === "pr") return "Use /pr [project-name] | [title].";
   return `Use /${command} <project> | <prompt>, or /${command} <text>.`;
 }
 
@@ -40,6 +46,47 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
   if (lower === "/status" || lower === "/health") return { type: "status" };
   if (lower === "/cancel") return { type: "cancel" };
   if (lower === "/retry") return { type: "retry" };
+
+  if (lower === "/diff") return { type: "diff", projectName: null };
+  if (lower.startsWith("/diff ")) {
+    const projectName = text.slice("/diff ".length).trim();
+    return projectName ? { type: "diff", projectName } : { type: "help", message: syntaxHelp("diff") };
+  }
+
+  if (lower === "/rollback") return { type: "rollback", projectName: null };
+  if (lower.startsWith("/rollback ")) {
+    const projectName = text.slice("/rollback ".length).trim();
+    return projectName
+      ? { type: "rollback", projectName }
+      : { type: "help", message: syntaxHelp("rollback") };
+  }
+
+  if (lower === "/commit") return { type: "commit", projectName: null, message: null };
+  if (lower.startsWith("/commit ")) {
+    const rest = text.slice("/commit ".length).trim();
+    if (rest.includes("|")) {
+      const [projectNameRaw, ...msgParts] = rest.split("|");
+      const projectName = projectNameRaw?.trim() || null;
+      const message = msgParts.join("|").trim();
+      if (!message) return { type: "help", message: syntaxHelp("commit") };
+      return { type: "commit", projectName, message };
+    }
+    return { type: "commit", projectName: null, message: rest };
+  }
+
+  if (lower === "/pr") return { type: "pr", projectName: null, title: null };
+  if (lower.startsWith("/pr ")) {
+    const rest = text.slice("/pr ".length).trim();
+    if (rest.includes("|")) {
+      const [projectNameRaw, ...titleParts] = rest.split("|");
+      const projectName = projectNameRaw?.trim() || null;
+      const title = titleParts.join("|").trim() || null;
+      return projectName
+        ? { type: "pr", projectName, title }
+        : { type: "help", message: syntaxHelp("pr") };
+    }
+    return { type: "pr", projectName: rest, title: null };
+  }
 
   if (lower === "/delete") return { type: "delete", projectName: null };
   if (lower.startsWith("/delete ")) {

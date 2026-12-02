@@ -4,6 +4,7 @@ export interface JobNotificationPayload {
   status: JobStatus;
   projectName: string;
   workspaceDir?: string;
+  gitBranch?: string | null;
   exitCode?: number | null;
   errors?: string[];
   toolsUsed?: string[];
@@ -28,6 +29,7 @@ export function formatJobNotification(payload: JobNotificationPayload): string {
   const lines: string[] = [
     `${icon} OpenCode ${payload.status.toUpperCase()}: ${payload.projectName}`,
     `Session: ${sessionLine}`,
+    `Branch: ${payload.gitBranch ?? "none"}`,
     `Tools: ${toolsLine}`,
   ];
 

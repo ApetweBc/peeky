@@ -119,6 +119,31 @@ test("bare /delete uses the active project and malformed forms return help", () 
   }
 });
 
+test("/diff, /rollback, /commit, /pr parse project and args", () => {
+  assert.deepEqual(parseChatCommand("/diff clocktick"), { type: "diff", projectName: "clocktick" });
+  assert.deepEqual(parseChatCommand("/rollback clocktick"), { type: "rollback", projectName: "clocktick" });
+  assert.deepEqual(parseChatCommand("/commit clocktick | feat: add timer"), {
+    type: "commit",
+    projectName: "clocktick",
+    message: "feat: add timer",
+  });
+  assert.deepEqual(parseChatCommand("/commit feat: add timer"), {
+    type: "commit",
+    projectName: null,
+    message: "feat: add timer",
+  });
+  assert.deepEqual(parseChatCommand("/pr clocktick | Add timer"), {
+    type: "pr",
+    projectName: "clocktick",
+    title: "Add timer",
+  });
+  assert.deepEqual(parseChatCommand("/pr clocktick"), {
+    type: "pr",
+    projectName: "clocktick",
+    title: null,
+  });
+});
+
 test("/reply accepts both pipe and space forms", () => {
   assert.deepEqual(parseChatCommand("/reply ses_1 | fix the bug"), {
     type: "run",
