@@ -1,5 +1,6 @@
 export type ParsedChatCommand =
   | { type: "list" | "status" | "cancel" | "retry" }
+  | { type: "logs"; projectName: string | null }
   | { type: "diff" | "rollback"; projectName: string | null }
   | { type: "commit"; projectName: string | null; message: string | null }
   | { type: "pr"; projectName: string | null; title: string | null }
@@ -23,7 +24,7 @@ export type ParsedChatCommand =
     };
 
 function unknownCommandHelp(command: string): string {
-  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /diff, /commit, /rollback, /pr, /model, /delete, /cancel, or /retry.`;
+  return `Unknown command \`${command}\`. Use /build, /continue, /reply, /projects, /status, /health, /logs, /diff, /commit, /rollback, /pr, /model, /delete, /cancel, or /retry.`;
 }
 
 function syntaxHelp(
@@ -37,6 +38,7 @@ function syntaxHelp(
     | "rollback"
     | "pr"
     | "model"
+    | "logs"
 ): string {
   if (command === "reply") return "Use /reply <session-id> | <prompt>.";
   if (command === "delete")
@@ -47,6 +49,7 @@ function syntaxHelp(
   if (command === "pr") return "Use /pr [project-name] | [title].";
   if (command === "model")
     return "Use /model [project-name] | <provider/model> or /model [project-name] | clear.";
+  if (command === "logs") return "Use /logs [project-name].";
   return `Use /${command} <project> | <prompt>, or /${command} <text>.`;
 }
 
@@ -98,6 +101,12 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
         : { type: "help", message: syntaxHelp("pr") };
     }
     return { type: "pr", projectName: rest, title: null };
+  }
+
+  if (lower === "/logs") return { type: "logs", projectName: null };
+  if (lower.startsWith("/logs ")) {
+    const projectName = text.slice("/logs ".length).trim();
+    return projectName ? { type: "logs", projectName } : { type: "help", message: syntaxHelp("logs") };
   }
 
   if (lower === "/model") return { type: "model", projectName: null, model: null };

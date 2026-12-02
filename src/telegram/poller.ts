@@ -10,7 +10,11 @@ import {
   saveProjectSession,
   setProjectModel,
 } from "../persistence/session-store.js";
-import { deleteJobsForProject } from "../persistence/job-store.js";
+import {
+  deleteJobsForProject,
+  getLatestJobForProject,
+  markQueuedJobCancelled,
+} from "../persistence/job-store.js";
 import {
   deleteProjectConversationData,
   appendConversationMessage,
@@ -19,7 +23,7 @@ import {
   updateConversation,
 } from "../persistence/conversation-store.js";
 
-import { enqueueOpenCodeJob, getQueuedJobStatus } from "../jobs/queue.js";
+import { cancelQueuedJob, enqueueOpenCodeJob, getQueuedJobStatus } from "../jobs/queue.js";
 import { stopProjectJob } from "../jobs/runner.js";
 import {
   commitAllChanges,
@@ -262,6 +266,38 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
               if (parsed?.type === "help") {
                 await reply(msg.chat.id, parsed.message);
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (parsed?.type === "logs") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (!projectName) {
+                  await reply(msg.chat.id, "Which project should I show logs for? Use /logs <project>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const job = getLatestJobForProject(projectName);
+                if (!job) {
+                  await reply(msg.chat.id, `No job history found for ${projectName}.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                const logPath = job.workspaceDir ? `${job.workspaceDir}/opencode-run.jsonl` : null;
+                let logTail = "No log file.";
+                if (logPath) {
+                  try {
+                    const raw = await fs.readFile(logPath, "utf8");
+                    const lines = raw.trim().split("\n");
+                    logTail = lines.slice(-20).join("\n").slice(-3500) || "(empty log)";
+                  } catch {
+                    logTail = "Log file not found.";
+                  }
+                }
+                await reply(
+                  msg.chat.id,
+                  `Latest job for ${projectName}: ${job.status}\n${job.error ? `Error: ${job.error}\n` : ""}\n${logTail}`
+                );
                 stopTypingIndicator();
                 continue;
               }
@@ -509,11 +545,26 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
               if (resolvedCommand?.type === "cancel") {
                 const projectName = conversation.activeProject;
-                const cancelled = projectName ? stopProjectJob(projectName) : false;
-                await reply(
-                  msg.chat.id,
-                  cancelled ? `🛑 Cancelling ${projectName}...` : "No active job to cancel."
-                );
+                if (!projectName) {
+                  await reply(msg.chat.id, "No active project to cancel.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const cancelledRunning = stopProjectJob(projectName);
+                if (cancelledRunning) {
+                  await reply(msg.chat.id, `🛑 Cancelling ${projectName}...`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                const latest = getLatestJobForProject(projectName);
+                if (latest?.status === "queued") {
+                  cancelQueuedJob(latest.jobId);
+                  markQueuedJobCancelled(latest.jobId);
+                  await reply(msg.chat.id, `🛑 Cancelled queued job for ${projectName}.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                await reply(msg.chat.id, "No active or queued job to cancel.");
                 stopTypingIndicator();
                 continue;
               }

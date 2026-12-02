@@ -119,6 +119,14 @@ test("bare /delete uses the active project and malformed forms return help", () 
   }
 });
 
+test("/logs parses project or active project", () => {
+  assert.deepEqual(parseChatCommand("/logs clocktick"), {
+    type: "logs",
+    projectName: "clocktick",
+  });
+  assert.deepEqual(parseChatCommand("/logs"), { type: "logs", projectName: null });
+});
+
 test("/model parses set, clear, and query", () => {
   assert.deepEqual(parseChatCommand("/model clocktick | opencode/big-pickle"), {
     type: "model",

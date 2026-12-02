@@ -122,6 +122,7 @@ Use these commands in the authorized chat:
 /projects
 /status
 /health
+/logs [project-name]
 /model [project-name] | <provider/model>
 /model [project-name] | clear
 /diff [project-name]
@@ -151,7 +152,9 @@ commands return usage help instead of being routed as natural language.
 `/model` sets a per-project OpenCode model override (for example
 `/model clocktick | opencode/big-pickle` or `/model clocktick | openai/gpt-4o`).
 Use `/model [project] | clear` to fall back to `PEEKY_OPENCODE_MODEL` or the
-OpenCode default. `/status` shows the current default/active model.
+OpenCode default. `/status` shows the current default/active model. `/logs [project]` shows the
+latest job status and log tail. `/cancel` cancels a running job or a queued job
+for the active project.
 
 `/diff`, `/commit`, `/rollback`, and `/pr` operate on the active project when no
 project name is supplied. Peeky creates a git branch per job in the project

@@ -107,6 +107,23 @@ export function listQueuedJobs(): PersistedJob[] {
   return rows.map(mapJob);
 }
 
+export function getLatestJobForProject(projectName: string): PersistedJob | null {
+  const row = database
+    .prepare("SELECT * FROM jobs WHERE project_name = ? ORDER BY created_at DESC LIMIT 1")
+    .get(projectName) as JobRow | undefined;
+  return row ? mapJob(row) : null;
+}
+
+export function markQueuedJobCancelled(jobId: string): number {
+  const result = database
+    .prepare(`
+      UPDATE jobs SET status = 'failed', error = 'Cancelled by user', updated_at = ?
+      WHERE job_id = ? AND status = 'queued'
+    `)
+    .run(new Date().toISOString(), jobId);
+  return Number(result.changes);
+}
+
 export function deleteJobsForProject(projectName: string): number {
   const result = database.prepare("DELETE FROM jobs WHERE project_name = ?").run(projectName);
   return Number(result.changes);

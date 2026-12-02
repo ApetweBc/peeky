@@ -9,6 +9,7 @@ import {
 
 const projectQueues = new Map<string, Promise<unknown>>();
 const runningProjects = new Set<string>();
+const cancelledQueuedJobs = new Set<string>();
 let acceptingJobs = true;
 
 export function enqueueOpenCodeJob(
@@ -28,6 +29,10 @@ export function enqueueOpenCodeJob(
     .then(async () => {
       if (!acceptingJobs) {
         throw new Error("Job queue stopped during server shutdown");
+      }
+      if (cancelledQueuedJobs.has(jobId)) {
+        cancelledQueuedJobs.delete(jobId);
+        throw new Error("Job cancelled before start");
       }
       markJobRunning(jobId);
       runningProjects.add(key);
@@ -71,6 +76,11 @@ export function getQueuedJobStatus(): { projectName: string; running: boolean }[
     projectName,
     running: runningProjects.has(projectName),
   }));
+}
+
+export function cancelQueuedJob(jobId: string): boolean {
+  cancelledQueuedJobs.add(jobId);
+  return true;
 }
 
 export function stopJobQueue(): void {
