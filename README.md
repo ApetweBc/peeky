@@ -183,6 +183,21 @@ While Peeky is routing or running a job, Telegram shows its native animated
 the request completes or fails. It is visual feedback only; final responses
 are sent when OpenCode finishes.
 
+## Self-hosting
+
+### Docker
+
+```bash
+cp .env.example .env  # or create .env
+docker compose up --build
+```
+
+Mount your projects directory and `data/` for persistence. Configure OpenCode/LLM credentials in `.env`.
+
+### CI
+
+GitHub Actions workflow at `.github/workflows/ci.yml` runs build, typecheck, and unit tests on push/PR.
+
 ## Development
 
 Run the bridge in the foreground:
