@@ -1,5 +1,6 @@
 export type ParsedChatCommand =
-  | { type: "list" | "status" | "cancel" | "retry" | "commands" }
+  | { type: "list" | "cancel" | "retry" | "commands" }
+  | { type: "status"; projectName: string | null }
   | { type: "logs" | "history"; projectName: string | null }
   | { type: "diff"; projectName: string | null }
   | { type: "rollback"; projectName: string | null; confirm: boolean }
@@ -34,7 +35,7 @@ export const COMMAND_HELP: Record<string, string> = {
   continue: "/continue [project] | <prompt> or /continue <project>",
   reply: "/reply <session-id> | <prompt>",
   projects: "/projects",
-  status: "/status (alias: /health)",
+  status: "/status [project] (alias: /health)",
   logs: "/logs [project]",
   history: "/history [project]",
   template: "/template [project] | <react|node|python|rust|go|clear>",
@@ -102,7 +103,11 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
   }
 
   if (lower === "/projects") return { type: "list" };
-  if (lower === "/status" || lower === "/health") return { type: "status" };
+  if (lower === "/status" || lower === "/health") return { type: "status", projectName: null };
+  if (lower.startsWith("/status ") || lower.startsWith("/health ")) {
+    const projectName = text.split(/\s+/).slice(1).join(" ").trim();
+    return projectName ? { type: "status", projectName } : { type: "status", projectName: null };
+  }
   if (lower === "/cancel") return { type: "cancel" };
   if (lower === "/retry") return { type: "retry" };
   if (lower === "/commands") return { type: "commands" };

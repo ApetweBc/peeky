@@ -139,8 +139,8 @@ Use these commands in the authorized chat:
 /continue project-name | Continue implementing...
 /reply session-id | Send a follow-up to an OpenCode session
 /projects
-/status
-/health
+/status [project-name]
+/health [project-name]
 /logs [project-name]
 /history [project-name]
 /commands
@@ -177,8 +177,9 @@ return usage help instead of being routed as natural language.
 `/model clocktick | opencode/big-pickle` or `/model clocktick | openai/gpt-4o`).
 Use `/model [project] | clear` to fall back to `PEEKY_OPENCODE_MODEL` or the
 OpenCode default. `/template` sets a per-project starter template (React, Node, Python, Rust, Go)
-and prepends a template-specific prompt prefix to build/continue jobs. `/status`
-shows the current default/active model. `/logs [project]` shows the latest job
+and prepends a template-specific prompt prefix to build/continue jobs. `/status
+[project]` shows the current default/active model, or per-project session, model,
+template, workspace, and latest job details. `/logs [project]` shows the latest job
 status and log tail. `/cancel` cancels a running job or a queued job for the
 active project.
 

@@ -65,7 +65,8 @@ interface TelegramUpdate {
 }
 
 type CommandIntent =
-  | { type: "list" | "status" | "cancel" | "retry" | "commands" }
+  | { type: "list" | "cancel" | "retry" | "commands" }
+  | { type: "status"; projectName: string | null }
   | {
       type: "run";
       mode: "build" | "continue" | "reply";
@@ -623,6 +624,41 @@ export function startTelegramPoller(signal: AbortSignal): void {
               }
 
               if (resolvedCommand?.type === "status") {
+                if (resolvedCommand.projectName) {
+                  const projectName = resolvedCommand.projectName;
+                  const session = await getProjectSession(projectName);
+                  if (!session) {
+                    await reply(msg.chat.id, `No saved project named "${projectName}". Check /projects.`);
+                    stopTypingIndicator();
+                    continue;
+                  }
+                  const model = await getProjectModel(projectName);
+                  const template = await getProjectTemplate(projectName);
+                  const latest = getLatestJobForProject(projectName);
+                  let workspace = "missing";
+                  try {
+                    await fs.access(session.workspaceDir);
+                    workspace = session.workspaceDir;
+                  } catch {
+                    workspace = `${session.workspaceDir} (missing)`;
+                  }
+                  const jobLine = latest
+                    ? `${latest.status} at ${latest.updatedAt.slice(0, 16).replace("T", " ")}${latest.error ? ` - ${latest.error}` : ""}`
+                    : "none";
+                  await reply(
+                    msg.chat.id,
+                    [
+                      `Project: ${projectName}`,
+                      `Session: ${session.sessionId}`,
+                      `Model: ${model ?? process.env.PEEKY_OPENCODE_MODEL ?? "OpenCode default"}`,
+                      `Template: ${template ?? "none"}`,
+                      `Workspace: ${workspace}`,
+                      `Latest job: ${jobLine}`,
+                    ].join("\n")
+                  );
+                  stopTypingIndicator();
+                  continue;
+                }
                 const jobs = getQueuedJobStatus();
                 const activeModel = conversation.activeProject
                   ? await getProjectModel(conversation.activeProject)

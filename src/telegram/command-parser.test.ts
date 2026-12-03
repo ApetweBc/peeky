@@ -82,8 +82,13 @@ test("malformed slash commands return help instead of hitting the router", () =>
 });
 
 test("/health aliases /status", () => {
-  assert.deepEqual(parseChatCommand("/health"), { type: "status" });
-  assert.deepEqual(parseChatCommand("/status"), { type: "status" });
+  assert.deepEqual(parseChatCommand("/health"), { type: "status", projectName: null });
+  assert.deepEqual(parseChatCommand("/status"), { type: "status", projectName: null });
+});
+
+test("/status accepts a project name", () => {
+  assert.deepEqual(parseChatCommand("/status clocktick"), { type: "status", projectName: "clocktick" });
+  assert.deepEqual(parseChatCommand("/health my app"), { type: "status", projectName: "my app" });
 });
 
 test("unknown slash commands return help", () => {
