@@ -13,6 +13,7 @@ import {
   setProjectTemplate,
 } from "../persistence/session-store.js";
 import { applyTemplate, listTemplateIds } from "../templates/project-templates.js";
+import { listScaffoldIds, resolveProjectTemplate } from "../templates/scaffolds.js";
 import { loadCustomCommands } from "../extensibility/custom-commands.js";
 import {
   deleteJobsForProject,
@@ -362,13 +363,14 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
               if (parsed?.type === "template") {
                 const projectName = parsed.projectName ?? conversation.activeProject;
+                const availableTemplates = [...listTemplateIds(), ...listScaffoldIds()].join(", ");
                 if (parsed.template === null) {
                   const template = projectName ? await getProjectTemplate(projectName) : null;
                   await reply(
                     msg.chat.id,
                     projectName
-                      ? `Template for ${projectName}: ${template ?? "none"}\nAvailable: ${listTemplateIds().join(", ")}`
-                      : `Use /template [project-name] | <${listTemplateIds().join("|")}|clear>.`
+                      ? `Template for ${projectName}: ${template ?? "none"}\nAvailable: ${availableTemplates}`
+                      : `Use /template [project-name] | <template-id|git-url|clear>.\nAvailable: ${availableTemplates}`
                   );
                   stopTypingIndicator();
                   continue;
@@ -379,16 +381,17 @@ export function startTelegramPoller(signal: AbortSignal): void {
                   continue;
                 }
                 const template = parsed.template || null;
-                if (template && !listTemplateIds().includes(template)) {
-                  await reply(msg.chat.id, `Unknown template "${template}". Available: ${listTemplateIds().join(", ")}`);
+                const resolvedTemplate = template ? resolveProjectTemplate(template) : null;
+                if (template && !resolvedTemplate) {
+                  await reply(msg.chat.id, `Unknown or unsupported template "${template}". Use /help template.`);
                   stopTypingIndicator();
                   continue;
                 }
-                await setProjectTemplate(projectName, template);
+                await setProjectTemplate(projectName, resolvedTemplate?.id ?? null);
                 await reply(
                   msg.chat.id,
-                  template
-                    ? `Set template for ${projectName} to ${template}.`
+                  resolvedTemplate
+                    ? `Set template for ${projectName} to ${resolvedTemplate.id}. It will be applied on the next /build.`
                     : `Cleared template for ${projectName}.`
                 );
                 stopTypingIndicator();
@@ -838,9 +841,10 @@ export function startTelegramPoller(signal: AbortSignal): void {
                  prompt,
                  mode: resolvedCommand.mode,
                  onProgress: updateProgress,
-                 ...(sessionId !== undefined ? { sessionId } : {}),
-                 ...(model ? { model } : {}),
-               });
+                  ...(sessionId !== undefined ? { sessionId } : {}),
+                  ...(model ? { model } : {}),
+                  ...(template ? { template } : {}),
+                });
 
               lastJobs.set(senderChatId, {
                 projectName: resolvedCommand.projectName,

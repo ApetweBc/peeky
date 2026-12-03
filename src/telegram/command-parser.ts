@@ -39,7 +39,7 @@ export const COMMAND_HELP: Record<string, string> = {
   status: "/status [project] (alias: /health)",
   logs: "/logs [project]",
   history: "/history [project]",
-  template: "/template [project] | <react|node|python|rust|go|clear>",
+  template: "/template [project] | <template-id|git-url|clear> (try nextjs, expo, django, rails, laravel, fastapi, or vite:react-ts)",
   model: "/model [project] | <provider/model> or /model [project] | clear",
   diff: "/diff [project]",
   commit: "/commit [project] | <message>",
@@ -89,7 +89,7 @@ function syntaxHelp(
   if (command === "logs") return "Use /logs [project-name].";
   if (command === "history") return "Use /history [project-name].";
   if (command === "template")
-    return "Use /template [project-name] | <react|node|python|rust|go|clear>.";
+    return "Use /template [project-name] | <template-id|git-url|clear>. Examples: nextjs, expo, django, rails, laravel, fastapi, vite:react-ts.";
   return `Use /${command} <project> | <prompt>, or /${command} <text>.`;
 }
 
@@ -179,12 +179,11 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
     if (rest.includes("|")) {
       const [projectRaw, ...tplParts] = rest.split("|");
       const projectName = projectRaw?.trim() || null;
-      const tplRaw = tplParts.join("|").trim().toLowerCase();
+      const tplRaw = tplParts.join("|").trim();
       if (!tplRaw) return { type: "help", message: syntaxHelp("template") };
-      return { type: "template", projectName, template: tplRaw === "clear" ? "" : tplRaw };
+      return { type: "template", projectName, template: tplRaw.toLowerCase() === "clear" ? "" : tplRaw };
     }
-    const tplRaw = rest.toLowerCase();
-    return { type: "template", projectName: null, template: tplRaw === "clear" ? "" : tplRaw };
+    return { type: "template", projectName: null, template: rest.toLowerCase() === "clear" ? "" : rest };
   }
 
   if (lower === "/model") return { type: "model", projectName: null, model: null };

@@ -144,7 +144,7 @@ Use these commands in the authorized chat:
 /logs [project-name]
 /history [project-name]
 /commands
-/template [project-name] | <react|node|python|rust|go|clear>
+/template [project-name] | <template-id|git-url|clear>
 /model [project-name] | <provider/model>
 /model [project-name] | clear
 /diff [project-name]
@@ -176,12 +176,54 @@ return usage help instead of being routed as natural language.
 `/model` sets a per-project OpenCode model override (for example
 `/model clocktick | opencode/big-pickle` or `/model clocktick | openai/gpt-4o`).
 Use `/model [project] | clear` to fall back to `PEEKY_OPENCODE_MODEL` or the
-OpenCode default. `/template` sets a per-project starter template (React, Node, Python, Rust, Go)
-and prepends a template-specific prompt prefix to build/continue jobs. `/status
-[project]` shows the current default/active model, or per-project session, model,
-template, workspace, and latest job details. `/logs [project]` shows the latest job
-status and log tail. `/cancel [project]` cancels a running or queued job for the
-named project, defaulting to the active project.
+OpenCode default. `/status [project]` shows the current default/active model, or
+per-project session, model, template, workspace, and latest job details. `/logs
+[project]` shows the latest job status and log tail. `/cancel [project]` cancels a
+running or queued job for the named project, defaulting to the active project.
+
+### Project templates and third-party scaffolds
+
+Set a template before the initial `/build`:
+
+```text
+/template web-app | nextjs
+/build web-app | Add a dashboard with authentication
+```
+
+The original `react`, `node`, `python`, `rust`, and `go` templates prepend short
+instructions to the OpenCode prompt. Curated scaffolds generate project files
+before OpenCode starts:
+
+| Template | Generator and prerequisites |
+| --- | --- |
+| `nextjs` | `create-next-app`; Node.js and `npx` |
+| `vite:<variant>` | `create-vite`; Node.js and npm. Variants include `react-ts`, `vue-ts`, `svelte-ts`, `vanilla-ts`, and the other presets listed by `/template` |
+| `expo` | `create-expo-app`; Node.js and `npx` |
+| `django` | `django-admin startproject`; Django installed on PATH |
+| `rails` | `rails new`; Ruby and Rails installed on PATH |
+| `laravel` | `laravel new --php`; PHP, Composer, and Laravel CLI installed on PATH |
+| `fastapi` | Official `fastapi/full-stack-fastapi-template` Git repository, including React, PostgreSQL, Docker Compose, and authentication |
+
+Curated CLI scaffolds use reviewed executable/argument definitions, never
+arbitrary user-provided shell commands. Their normal generators may download
+packages and run setup steps. Peeky checks that the required executable exists
+and applies a five-minute timeout by default; set `PEEKY_SCAFFOLD_TIMEOUT_MS` to
+override it. Missing runtimes are reported rather than installed automatically.
+
+To use a public Git repository as the scaffold instead:
+
+```text
+/template custom-app | https://github.com/example/react-starter
+/build custom-app | Add routing and a dashboard page
+```
+
+GitHub, GitLab, and Bitbucket HTTPS repository URLs are supported. Peeky clones
+the default branch shallowly, copies the files without `.git` metadata, and does
+not run repository setup scripts. Embedded credentials, SSH/local URLs,
+subdirectory links, and symbolic links are rejected. CLI and Git scaffolds only
+run during `/build`, never during `/continue`, and refuse to overwrite a
+non-empty workspace. Use a new project name if the initial scaffold fails after
+creating files.
 
 `/diff`, `/commit`, `/rollback`, and `/pr` operate on the active project when no
 project name is supplied. Peeky creates a git branch per job in the project

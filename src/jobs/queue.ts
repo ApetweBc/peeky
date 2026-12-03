@@ -99,7 +99,9 @@ export function recoverQueuedJobs(): number {
       {
         projectName: job.projectName,
         prompt: job.prompt,
+        mode: job.mode,
         ...(job.sessionId !== null ? { sessionId: job.sessionId } : {}),
+        ...(job.template !== null ? { template: job.template } : {}),
       },
       job.jobId
     );

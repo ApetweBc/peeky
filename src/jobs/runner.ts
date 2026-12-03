@@ -7,6 +7,12 @@ import {
   stopSleepProtection,
 } from "./sleep-prevention.js";
 import { createJobBranch } from "../git/workflow.js";
+import { materializeProjectTemplate } from "../templates/scaffolds.js";
+import {
+  stopTrackedJobs,
+  stopTrackedProjectJob,
+  trackActiveChild,
+} from "./process-registry.js";
 
 export interface RunJobInput {
   projectName: string;
@@ -16,6 +22,7 @@ export interface RunJobInput {
   timeoutMs?: number;
   mode?: "build" | "continue" | "reply";
   model?: string;
+  template?: string;
   onProgress?: (message: string) => void;
 }
 
@@ -35,9 +42,6 @@ export interface ParsedRunSummary {
   errors: string[];
 }
 
-const activeChildren = new Set<ReturnType<typeof spawn>>();
-const activeProjects = new Map<string, ReturnType<typeof spawn>>();
-
 export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> {
   const safeProject = input.projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
   const baseDir =
@@ -51,6 +55,14 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
   const timeoutMs = input.timeoutMs ?? 15 * 60 * 1000;
 
   await fs.mkdir(workspaceDir, { recursive: true });
+  if (input.template && (input.mode ?? "continue") === "build") {
+    await materializeProjectTemplate(
+      input.template,
+      workspaceDir,
+      input.onProgress,
+      input.projectName
+    );
+  }
   await fs.copyFile(templatePath, path.join(workspaceDir, "opencode.json"));
 
   let gitBranch: string | null = null;
@@ -91,6 +103,7 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
     const child = spawn("opencode", args, {
       cwd: workspaceDir,
       shell: false,
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
@@ -99,15 +112,11 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    activeChildren.add(child);
-    activeProjects.set(input.projectName, child);
+    const untrack = trackActiveChild(input.projectName, child);
     const caffeinate = child.pid ? startSleepProtection(child.pid) : null;
 
     const cleanup = () => {
-      activeChildren.delete(child);
-      if (activeProjects.get(input.projectName) === child) {
-        activeProjects.delete(input.projectName);
-      }
+      untrack();
       stopSleepProtection(caffeinate);
     };
 
@@ -186,28 +195,11 @@ function reportProgress(chunk: string, onProgress?: (message: string) => void): 
 }
 
 export async function stopActiveJobs(): Promise<void> {
-  const children = [...activeChildren];
-  for (const child of children) {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGTERM");
-    }
-  }
-
-  if (children.length === 0) return;
-  await new Promise((resolve) => setTimeout(resolve, 2000));
-
-  for (const child of children) {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
-    }
-  }
+  await stopTrackedJobs();
 }
 
 export function stopProjectJob(projectName: string): boolean {
-  const child = activeProjects.get(projectName);
-  if (!child || child.exitCode !== null || child.signalCode !== null) return false;
-  child.kill("SIGTERM");
-  return true;
+  return stopTrackedProjectJob(projectName);
 }
 
 export function parseOpenCodeJsonl(rawOutput: string): ParsedRunSummary {

@@ -82,6 +82,17 @@ function ensureSessionColumn(name: string): void {
 ensureSessionColumn("model");
 ensureSessionColumn("template");
 
+function ensureJobColumn(name: string): void {
+  const columns = database.prepare("PRAGMA table_info(jobs)").all() as Array<{
+    name: string;
+  }>;
+  if (columns.some((column) => column.name === name)) return;
+  database.exec(`ALTER TABLE jobs ADD COLUMN ${name} TEXT`);
+}
+
+ensureJobColumn("mode");
+ensureJobColumn("template");
+
 database.exec(`
   UPDATE conversations
   SET pending_action = NULL,
