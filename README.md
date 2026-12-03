@@ -108,28 +108,112 @@ provider login or API-key setup. The exact model identifier is provider
 specific. Changing `opencode.json` applies to the next job and does not require
 a Peeky rebuild; changing environment variables requires a Peeky restart.
 
+## Extensibility
+
+- Set `PEEKY_EVENT_WEBHOOK_URL` to receive JSON job lifecycle events (`job.started`, `job.completed`, `job.failed`, `job.error`). Optional: `PEEKY_EVENT_WEBHOOK_SECRET` (HMAC SHA-256 via `X-Peeky-Timestamp`/`X-Peeky-Signature`), `PEEKY_EVENT_WEBHOOK_TIMEOUT_MS` (default 5000), `PEEKY_EVENT_WEBHOOK_RETRIES` (default 2).
+- Set `PEEKY_CUSTOM_COMMANDS_PATH` (default `data/custom-commands.json`) to define custom Telegram commands. Example:
+
+```json
+[
+  {
+    "name": "review",
+    "prompt": "Review this project for bugs, missing tests, and security issues.",
+    "projectName": "optional-project"
+  }
+]
+```
+
+Use `/commands` to list them. Running `/review focus on auth` executes the configured prompt and appends extra context. Custom commands never override built-in commands.
+
 ## Telegram Commands
 
 Use these commands in the authorized chat:
 
 ```text
+/help [command]
+/start
 /build project-name | Build a new feature...
+/build task description
+/continue project-name
+/continue task description
 /continue project-name | Continue implementing...
 /reply session-id | Send a follow-up to an OpenCode session
 /projects
-/status
-/cancel
+/status [project-name]
+/health [project-name]
+/logs [project-name]
+/history [project-name]
+/commands
+/template [project-name] | <react|node|python|rust|go|clear>
+/model [project-name] | <provider/model>
+/model [project-name] | clear
+/diff [project-name]
+/commit [project-name] | message
+/rollback [project-name]
+/pr [project-name] | [title]
+/delete project-name
+/delete project-name confirm
+/cancel [project-name]
 /retry
 ```
 
+`/build <task>` without `|` treats the entire text as the task. Peeky asks once
+for a project name, then your next message starts the job. Names are normalized
+to lowercase kebab-case (`Clocktick` becomes `clocktick`, `clock tickt` becomes
+`clock-tickt`). Use `|` when you want to supply both name and task at once.
+
+`/continue clocktick` selects the existing project and then asks what to change.
+`/continue add a timer` treats the text as the task and asks which project to
+continue. `/continue clocktick | add a timer` supplies both at once. `/health`
+is an alias for `/status`. `/delete <project-name>` asks for confirmation;
+`/delete <project-name> confirm` moves the workspace to `PEEKY_DATA_DIR/trash`
+(or `PEEKY_TRASH_DIR`), then deletes the saved session, job history, and
+conversation history for that project. Deletion is refused while the project has
+an active or queued job. Without a project name, `/delete` uses the active
+project for the confirmation prompt. All workspace operations are restricted to
+`PEEKY_PROJECTS_DIR` (default `~/projects`). Unknown or malformed slash commands
+return usage help instead of being routed as natural language.
+`/model` sets a per-project OpenCode model override (for example
+`/model clocktick | opencode/big-pickle` or `/model clocktick | openai/gpt-4o`).
+Use `/model [project] | clear` to fall back to `PEEKY_OPENCODE_MODEL` or the
+OpenCode default. `/template` sets a per-project starter template (React, Node, Python, Rust, Go)
+and prepends a template-specific prompt prefix to build/continue jobs. `/status
+[project]` shows the current default/active model, or per-project session, model,
+template, workspace, and latest job details. `/logs [project]` shows the latest job
+status and log tail. `/cancel [project]` cancels a running or queued job for the
+named project, defaulting to the active project.
+
+`/diff`, `/commit`, `/rollback`, and `/pr` operate on the active project when no
+project name is supplied. Peeky creates a git branch per job in the project
+workspace, shows branch names in completion notifications, and uses the local
+`git` and `gh` CLIs for commit/PR operations. `/cancel` also clears any pending
+clarification.
+
 Natural-language messages can be used when the intent-router API key is
-configured. If a message is ambiguous, Peeky asks for clarification and keeps
-the pending request for the next message.
+configured. Peeky keeps the last few turns of each chat so follow-up answers are
+resolved against the question it just asked; it will not repeat questions you
+already answered. If a message is ambiguous, Peeky asks one focused question and
+keeps the pending request for the next message.
 
 While Peeky is routing or running a job, Telegram shows its native animated
 `typing...` indicator. The indicator is refreshed periodically and stops when
 the request completes or fails. It is visual feedback only; final responses
 are sent when OpenCode finishes.
+
+## Self-hosting
+
+### Docker
+
+```bash
+cp .env.example .env  # or create .env
+docker compose up --build
+```
+
+Mount your projects directory and `data/` for persistence. Configure OpenCode/LLM credentials in `.env`.
+
+### CI
+
+GitHub Actions workflow at `.github/workflows/ci.yml` runs build, typecheck, and unit tests on push/PR.
 
 ## Development
 

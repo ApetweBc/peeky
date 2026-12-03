@@ -6,9 +6,11 @@ import {
   markJobFailed,
   markJobRunning,
 } from "../persistence/job-store.js";
+import { emitPeekyEvent } from "../extensibility/events.js";
 
 const projectQueues = new Map<string, Promise<unknown>>();
 const runningProjects = new Set<string>();
+const cancelledQueuedJobs = new Set<string>();
 let acceptingJobs = true;
 
 export function enqueueOpenCodeJob(
@@ -29,24 +31,32 @@ export function enqueueOpenCodeJob(
       if (!acceptingJobs) {
         throw new Error("Job queue stopped during server shutdown");
       }
+      if (cancelledQueuedJobs.has(jobId)) {
+        cancelledQueuedJobs.delete(jobId);
+        throw new Error("Job cancelled before start");
+      }
       markJobRunning(jobId);
       runningProjects.add(key);
+      void emitPeekyEvent({ type: "job.started", jobId, projectName: input.projectName });
       console.log(JSON.stringify({ event: "job.started", jobId, projectName: input.projectName }));
       try {
         const result = await runOpenCodeJob(input);
         if (result.exitCode === 0 && result.summary.errors.length === 0) {
           markJobCompleted(jobId, result.workspaceDir);
+          void emitPeekyEvent({ type: "job.completed", jobId, projectName: input.projectName, exitCode: result.exitCode });
           console.log(JSON.stringify({ event: "job.completed", jobId, projectName: input.projectName }));
         } else {
           markJobFailed(
             jobId,
             result.summary.errors.join("\n") || `OpenCode exited with code ${result.exitCode}`
           );
+          void emitPeekyEvent({ type: "job.failed", jobId, projectName: input.projectName, exitCode: result.exitCode });
           console.log(JSON.stringify({ event: "job.failed", jobId, projectName: input.projectName }));
         }
         return result;
       } catch (err) {
         markJobFailed(jobId, err instanceof Error ? err.message : String(err));
+        void emitPeekyEvent({ type: "job.error", jobId, projectName: input.projectName, error: String(err) });
         console.error(JSON.stringify({ event: "job.error", jobId, projectName: input.projectName, error: String(err) }));
         throw err;
       } finally {
@@ -71,6 +81,11 @@ export function getQueuedJobStatus(): { projectName: string; running: boolean }[
     projectName,
     running: runningProjects.has(projectName),
   }));
+}
+
+export function cancelQueuedJob(jobId: string): boolean {
+  cancelledQueuedJobs.add(jobId);
+  return true;
 }
 
 export function stopJobQueue(): void {

@@ -7,6 +7,8 @@ export interface ProjectSessionRecord {
   projectName: string;
   sessionId: string;
   workspaceDir: string;
+  model: string | null;
+  template: string | null;
   updatedAt: string;
 }
 
@@ -14,6 +16,8 @@ type SessionRow = {
   project_name: string;
   session_id: string;
   workspace_dir: string;
+  model: string | null;
+  template: string | null;
   updated_at: string;
 };
 
@@ -24,6 +28,8 @@ function mapSession(row: SessionRow): ProjectSessionRecord {
     projectName: row.project_name,
     sessionId: row.session_id,
     workspaceDir: row.workspace_dir,
+    model: row.model ?? null,
+    template: row.template ?? null,
     updatedAt: row.updated_at,
   };
 }
@@ -74,19 +80,63 @@ export async function saveProjectSession(
 ): Promise<void> {
   database
     .prepare(`
-      INSERT INTO sessions (project_name, session_id, workspace_dir, updated_at)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO sessions (project_name, session_id, workspace_dir, model, template, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(project_name) DO UPDATE SET
         session_id = excluded.session_id,
         workspace_dir = excluded.workspace_dir,
+        model = COALESCE(excluded.model, sessions.model),
+        template = COALESCE(excluded.template, sessions.template),
         updated_at = excluded.updated_at
     `)
     .run(
       record.projectName,
       record.sessionId,
       record.workspaceDir,
+      record.model ?? null,
+      record.template ?? null,
       new Date().toISOString()
     );
+}
+
+export async function setProjectModel(
+  projectName: string,
+  model: string | null
+): Promise<void> {
+  database
+    .prepare(`
+      INSERT INTO sessions (project_name, session_id, workspace_dir, model, template, updated_at)
+      VALUES (?, '', ?, ?, NULL, ?)
+      ON CONFLICT(project_name) DO UPDATE SET
+        model = excluded.model,
+        updated_at = excluded.updated_at
+    `)
+    .run(projectName, getProjectWorkspacePath(projectName), model, new Date().toISOString());
+}
+
+export async function setProjectTemplate(
+  projectName: string,
+  template: string | null
+): Promise<void> {
+  database
+    .prepare(`
+      INSERT INTO sessions (project_name, session_id, workspace_dir, model, template, updated_at)
+      VALUES (?, '', ?, NULL, ?, ?)
+      ON CONFLICT(project_name) DO UPDATE SET
+        template = excluded.template,
+        updated_at = excluded.updated_at
+    `)
+    .run(projectName, getProjectWorkspacePath(projectName), template, new Date().toISOString());
+}
+
+export async function getProjectModel(projectName: string): Promise<string | null> {
+  const session = await getProjectSession(projectName);
+  return session?.model ?? null;
+}
+
+export async function getProjectTemplate(projectName: string): Promise<string | null> {
+  const session = await getProjectSession(projectName);
+  return session?.template ?? null;
 }
 
 export async function getProjectSession(
@@ -103,4 +153,57 @@ export async function listProjectSessions(): Promise<ProjectSessionRecord[]> {
     .prepare("SELECT * FROM sessions ORDER BY updated_at DESC")
     .all() as unknown as SessionRow[];
   return rows.map(mapSession);
+}
+
+export async function deleteProjectSession(
+  projectName: string
+): Promise<ProjectSessionRecord | null> {
+  const existing = await getProjectSession(projectName);
+  if (!existing) return null;
+  database.prepare("DELETE FROM sessions WHERE project_name = ?").run(projectName);
+  return existing;
+}
+
+export function getProjectWorkspacePath(projectName: string): string {
+  const safeProject = projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const baseDir = path.resolve(
+    process.env.PEEKY_PROJECTS_DIR ?? path.join(process.env.HOME ?? "", "projects")
+  );
+  return path.join(baseDir, safeProject);
+}
+
+function getTrashDir(): string {
+  return path.resolve(
+    process.env.PEEKY_TRASH_DIR ??
+      path.join(path.resolve(process.env.PEEKY_DATA_DIR ?? "data"), "trash")
+  );
+}
+
+export async function deleteProjectWorkspace(
+  projectName: string,
+  recordedWorkspaceDir?: string
+): Promise<{ removed: boolean; trashedTo: string | null }> {
+  const workspaceDir = getProjectWorkspacePath(projectName);
+  if (
+    recordedWorkspaceDir &&
+    path.resolve(recordedWorkspaceDir) !== path.resolve(workspaceDir)
+  ) {
+    throw new Error("Refusing to delete: recorded workspace path is outside the project directory");
+  }
+  try {
+    await fs.access(workspaceDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { removed: false, trashedTo: null };
+    }
+    throw err;
+  }
+
+  const trashDir = getTrashDir();
+  await fs.mkdir(trashDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const safeProject = projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const trashedTo = path.join(trashDir, `${safeProject}-${stamp}`);
+  await fs.rename(workspaceDir, trashedTo);
+  return { removed: true, trashedTo };
 }

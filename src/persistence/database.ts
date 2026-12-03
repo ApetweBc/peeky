@@ -26,6 +26,14 @@ database.exec(`
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS conversation_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS sessions (
     project_name TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -46,6 +54,49 @@ database.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS jobs_status_idx ON jobs(status);
+  CREATE INDEX IF NOT EXISTS conversation_messages_chat_idx
+    ON conversation_messages(chat_id, id);
+`);
+
+function ensureConversationColumn(name: string): void {
+  const columns = database.prepare("PRAGMA table_info(conversations)").all() as Array<{
+    name: string;
+  }>;
+  if (columns.some((column) => column.name === name)) return;
+  database.exec(`ALTER TABLE conversations ADD COLUMN ${name} TEXT`);
+}
+
+ensureConversationColumn("pending_action");
+ensureConversationColumn("pending_project");
+ensureConversationColumn("pending_question");
+ensureConversationColumn("pending_slot");
+
+function ensureSessionColumn(name: string): void {
+  const columns = database.prepare("PRAGMA table_info(sessions)").all() as Array<{
+    name: string;
+  }>;
+  if (columns.some((column) => column.name === name)) return;
+  database.exec(`ALTER TABLE sessions ADD COLUMN ${name} TEXT`);
+}
+
+ensureSessionColumn("model");
+ensureSessionColumn("template");
+
+database.exec(`
+  UPDATE conversations
+  SET pending_action = NULL,
+      pending_project = NULL,
+      pending_prompt = NULL,
+      pending_question = NULL,
+      pending_slot = NULL
+  WHERE pending_slot IS NULL
+    AND LOWER(COALESCE(pending_question, '')) LIKE '%project name%';
+
+  UPDATE conversations
+  SET pending_slot = 'prompt'
+  WHERE pending_slot IS NULL
+    AND pending_action IS NOT NULL
+    AND (pending_prompt IS NULL OR pending_prompt = '');
 `);
 
 export function closeDatabase(): void {

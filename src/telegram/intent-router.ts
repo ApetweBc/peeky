@@ -1,4 +1,10 @@
+import type {
+  ConversationTurn,
+  PendingAction,
+  PendingSlot,
+} from "../persistence/conversation-store.js";
 import { listProjectSessions } from "../persistence/session-store.js";
+import { cleanPrompt } from "./conversation-flow.js";
 
 export type RoutedIntent =
   | { type: "list" }
@@ -13,18 +19,26 @@ export type RoutedIntent =
       type: "clarify";
       message: string;
       pendingPrompt: string;
+      pendingAction: PendingAction | null;
+      pendingProject: string | null;
+      pendingSlot: PendingSlot | null;
     };
 
 export interface RoutingContext {
   activeProject?: string | null;
   pendingPrompt?: string | null;
+  pendingAction?: PendingAction | null;
+  pendingProject?: string | null;
+  pendingSlot?: PendingSlot | null;
+  history?: ConversationTurn[];
 }
 
-    interface LlmRouterJson {
+interface LlmRouterJson {
   action?: "build" | "continue" | "list" | "clarify";
   projectName?: string;
   prompt?: string;
   clarification?: string;
+  nextAction?: "build" | "continue";
 }
 
 export async function routeNaturalLanguageMessage(
@@ -43,6 +57,9 @@ export async function routeNaturalLanguageMessage(
     return {
       type: "clarify",
       pendingPrompt: userText,
+      pendingAction: null,
+      pendingProject: null,
+      pendingSlot: null,
       message:
         "No LLM router API key configured. Use slash commands:\n/build <project> | <prompt>\n/continue <project> | <prompt>\n/projects",
     };
@@ -56,25 +73,41 @@ export async function routeNaturalLanguageMessage(
           .join("\n")
       : "None yet.";
 
+  const historyLines = (context.history ?? []).map((turn) => {
+    const text = turn.text.replace(/\s+/g, " ").trim().slice(0, 300);
+    return `- ${turn.role}: ${text}`;
+  });
+
   const systemPrompt = [
     "You are an intent router for a local coding automation bridge.",
     "Classify the user's message into one of four actions:",
     '- "list": user wants to list or check existing projects.',
     '- "build": user wants to start or build a new feature/project (needs projectName and prompt).',
     '- "continue": user wants to follow up on an existing project (needs matching projectName and prompt).',
-    '- "clarify": missing project name or too ambiguous (provide clarification).',
+    '- "clarify": a required slot is still missing (provide one short question).',
     "",
     "Known projects:",
     projectSummary,
     "",
     `Active project: ${context.activeProject ?? "none"}`,
+    `Pending action: ${context.pendingAction ?? "none"}`,
+    `Pending project: ${context.pendingProject ?? "none"}`,
     `Pending request: ${context.pendingPrompt ?? "none"}`,
-    "If a project is active and the user describes a task without naming a project, continue that project.",
-    "If there is a pending request and the user supplies a project name or confirmation, apply that request to the project.",
-    "Do not ask whether to build or continue when the active or supplied project already exists.",
+    `Waiting for: ${context.pendingSlot ?? "nothing"}`,
+    "",
+    "Recent conversation, oldest to newest:",
+    ...(historyLines.length > 0 ? historyLines : ["None yet."]),
+    "",
+    "Rules:",
+    "1. Use the recent conversation to resolve references such as 'that one' or a bare project name.",
+    "2. Never re-ask for a slot the user already supplied in the conversation or pending state.",
+    "3. 'new project', 'create', and 'make' mean build; 'continue' and 'existing' mean continue.",
+    "4. If the user only supplies a project name while a request is pending, return that action with the pending request as prompt.",
+    "5. If a project is active and the user describes a task without naming a project, continue that project.",
+    "6. Ask exactly one short, specific question when clarifying.",
     "",
     "Respond ONLY with valid JSON matching this shape:",
-    '{"action":"build|continue|list|clarify","projectName":"kebab-case-name","prompt":"clear engineering prompt","clarification":"question if needed"}',
+    '{"action":"build|continue|list|clarify","projectName":"kebab-case-name","prompt":"clear engineering prompt","nextAction":"build|continue","clarification":"one short question if needed"}',
   ].join("\n");
 
   let response: Response | undefined;
@@ -92,6 +125,10 @@ export async function routeNaturalLanguageMessage(
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: systemPrompt },
+          ...(context.history ?? []).map((turn) => ({
+            role: turn.role,
+            content: turn.text,
+          })),
           { role: "user", content: userText },
         ],
       }),
@@ -115,6 +152,9 @@ export async function routeNaturalLanguageMessage(
     return {
       type: "clarify",
       pendingPrompt: userText,
+      pendingAction: null,
+      pendingProject: null,
+      pendingSlot: null,
       message: "I could not classify that request. Please use /build or /continue with a project name.",
     };
   }
@@ -123,18 +163,41 @@ export async function routeNaturalLanguageMessage(
     return { type: "list" };
   }
 
+  const pendingAction =
+    parsed.nextAction === "build" || parsed.nextAction === "continue"
+      ? parsed.nextAction
+      : (context.pendingAction ?? null);
+  const pendingProject = parsed.projectName?.trim() || context.pendingProject || null;
+  const pendingPrompt = cleanPrompt(
+    parsed.prompt?.trim() || context.pendingPrompt || userText
+  );
+  const pendingSlot: PendingSlot | null =
+    context.pendingSlot ??
+    (pendingProject
+      ? pendingPrompt
+        ? null
+        : "prompt"
+      : pendingPrompt
+        ? "project"
+        : "prompt");
+
   if (parsed.action === "clarify") {
     return {
       type: "clarify",
-      pendingPrompt: userText,
+      pendingPrompt,
+      pendingAction,
+      pendingProject,
+      pendingSlot,
       message:
         parsed.clarification?.trim() ||
-        "Which project should I work on, and what would you like me to build?",
+        (pendingAction === "build" && !pendingProject
+          ? "What project name should I use?"
+          : "Which project should I work on, and what would you like me to do?"),
     };
   }
 
   const projectName = parsed.projectName?.trim().replace(/[^a-zA-Z0-9-_]/g, "-");
-  const prompt = parsed.prompt?.trim();
+  const prompt = cleanPrompt(parsed.prompt?.trim() || context.pendingPrompt || "");
 
   if (
     (parsed.action === "build" || parsed.action === "continue") &&
@@ -151,7 +214,10 @@ export async function routeNaturalLanguageMessage(
 
   return {
     type: "clarify",
-    pendingPrompt: userText,
+    pendingPrompt: pendingPrompt || userText,
+    pendingAction: pendingAction ?? (parsed.action === "build" || parsed.action === "continue" ? parsed.action : null),
+    pendingProject,
+    pendingSlot,
     message:
       "I couldn't clearly identify the project name and task. Try:\n/build <project> | <prompt>\nor mention the project name in your message.",
   };

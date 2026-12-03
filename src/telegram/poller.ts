@@ -1,18 +1,53 @@
+import fs from "node:fs/promises";
+
 import {
+  deleteProjectSession,
+  deleteProjectWorkspace,
+  getProjectModel,
   getProjectSession,
+  getProjectTemplate,
+  getProjectWorkspacePath,
   listProjectSessions,
   saveProjectSession,
+  setProjectModel,
+  setProjectTemplate,
 } from "../persistence/session-store.js";
-
-import { enqueueOpenCodeJob, getQueuedJobStatus } from "../jobs/queue.js";
-import { stopProjectJob } from "../jobs/runner.js";
-import { parseChatCommand } from "./command-parser.js";
+import { applyTemplate, listTemplateIds } from "../templates/project-templates.js";
+import { loadCustomCommands } from "../extensibility/custom-commands.js";
 import {
+  deleteJobsForProject,
+  getLatestJobForProject,
+  listJobsForProject,
+  markQueuedJobCancelled,
+} from "../persistence/job-store.js";
+import {
+  deleteProjectConversationData,
+  appendConversationMessage,
   getConversation,
+  getConversationHistory,
   updateConversation,
 } from "../persistence/conversation-store.js";
+
+import { cancelQueuedJob, enqueueOpenCodeJob, getQueuedJobStatus } from "../jobs/queue.js";
+import { stopProjectJob } from "../jobs/runner.js";
+import {
+  commitAllChanges,
+  createPullRequest,
+  getGitDiffSummary,
+  rollbackChanges,
+} from "../git/workflow.js";
+import { parseChatCommand, type ParsedChatCommand } from "./command-parser.js";
+import {
+  clarificationForSlot,
+  resolveFollowUp,
+  type KnownProject,
+} from "./conversation-flow.js";
 import { routeNaturalLanguageMessage } from "./intent-router.js";
-import { sendJobNotification } from "../notifications/notify.js";
+import {
+  formatJobNotification,
+  sendJobNotification,
+  type JobNotificationPayload,
+} from "../notifications/notify.js";
 
 interface TelegramUpdate {
   update_id: number;
@@ -28,6 +63,18 @@ interface TelegramUpdate {
     message?: { chat: { id: number }; text?: string };
   };
 }
+
+type CommandIntent =
+  | { type: "list" | "retry" | "commands" }
+  | { type: "cancel"; projectName: string | null }
+  | { type: "status"; projectName: string | null }
+  | {
+      type: "run";
+      mode: "build" | "continue" | "reply";
+      projectName: string;
+      prompt: string;
+      sessionId?: string;
+    };
 
 export function startTelegramPoller(signal: AbortSignal): void {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -63,6 +110,31 @@ export function startTelegramPoller(signal: AbortSignal): void {
     return data.result?.message_id;
   };
 
+  const reply = async (
+    chatId: number,
+    text: string,
+    replyMarkup?: object
+  ): Promise<number | undefined> => {
+    const messageId = await sendReply(chatId, text, replyMarkup);
+    if (messageId !== undefined) {
+      appendConversationMessage(String(chatId), "assistant", text);
+    }
+    return messageId;
+  };
+
+  const resetPending = (chatId: string): void => {
+    updateConversation(chatId, {
+      pendingAction: null,
+      pendingProject: null,
+      pendingPrompt: null,
+      pendingQuestion: null,
+      pendingSlot: null,
+    });
+  };
+
+  const safeProjectKey = (projectName: string): string =>
+    projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+
   const editReply = async (chatId: number, messageId: number, text: string) => {
     await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
       method: "POST",
@@ -92,18 +164,6 @@ export function startTelegramPoller(signal: AbortSignal): void {
     void sendTypingAction();
     const timer = setInterval(() => void sendTypingAction(), 4_000);
     return () => clearInterval(timer);
-  };
-
-  const normalizeText = (text: string): string =>
-    text.trim().toLowerCase().replace(/^['"]|['"]$/g, "");
-
-  const isConfirmation = (text: string): boolean =>
-    /^(yes|y|continue|go ahead|proceed|do it|sure|okay|ok)[.!]?$/i.test(text.trim());
-
-  const findProject = async (text: string) => {
-    const normalized = normalizeText(text);
-    const projects = await listProjectSessions();
-    return projects.find((project) => project.projectName.toLowerCase() === normalized);
   };
 
   const dropPendingUpdates = async (): Promise<void> => {
@@ -154,271 +214,718 @@ export function startTelegramPoller(signal: AbortSignal): void {
           const data = (await res.json()) as { result?: TelegramUpdate[] };
           for (const update of data.result ?? []) {
             if (signal.aborted) break;
-          offset = update.update_id + 1;
-          const callback = update.callback_query;
-          if (callback) {
-            await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ callback_query_id: callback.id }),
-            });
-          }
-          const msg = update.message ?? callback?.message;
-          const messageText = update.message?.text ??
-            (callback?.data === "cancel" ? "/cancel" : callback?.data === "retry" ? "/retry" : undefined);
-          if (!msg || !messageText) continue;
-          // Telegram `msg.date` is Unix time in seconds; ignore messages older than 120s
-          const maxAgeSeconds = Number(process.env.TELEGRAM_MAX_MESSAGE_AGE_SEC ?? 120);
-          const messageDate = update.message?.date;
-          if (messageDate && Math.floor(Date.now() / 1000) - messageDate > maxAgeSeconds) {
-            console.log(`Skipped stale Telegram message (${messageText.slice(0, 40)}...)`);
-            continue;
-          }
-
-           const senderChatId = String(msg.chat.id);
-          if (senderChatId !== allowedChatId) {
-            console.warn(`Ignored message from unauthorized chat ID: ${senderChatId}`);
-             continue;
-           }
-
-          if (messageText.length > maxMessageLength) {
-            await sendReply(msg.chat.id, `Message is too long. Maximum length is ${maxMessageLength} characters.`);
-            continue;
-          }
-
-          const now = Date.now();
-          const previousMessageAt = lastMessageAt.get(senderChatId) ?? 0;
-          if (now - previousMessageAt < minMessageIntervalMs) {
-            await sendReply(msg.chat.id, "Please wait a moment before sending another request.");
-            continue;
-          }
-          lastMessageAt.set(senderChatId, now);
-
-          const stopTypingIndicator = startTypingIndicator(msg.chat.id);
-
-          try {
-           const conversation = getConversation(senderChatId);
-          let resolvedCommand = parseChatCommand(messageText);
-
-          if (resolvedCommand?.type === "status") {
-            const jobs = getQueuedJobStatus();
-            await sendReply(
-              msg.chat.id,
-              jobs.length === 0
-                ? "No active or queued jobs."
-                : jobs
-                    .map((job) => `${job.running ? "🚀 Running" : "⏳ Queued"}: ${job.projectName}`)
-                    .join("\n")
-            );
-            stopTypingIndicator();
-            continue;
-          }
-
-          if (resolvedCommand?.type === "cancel") {
-            const projectName = conversation.activeProject;
-            const cancelled = projectName ? stopProjectJob(projectName) : false;
-            await sendReply(
-              msg.chat.id,
-              cancelled ? `🛑 Cancelling ${projectName}...` : "No active job to cancel."
-            );
-            stopTypingIndicator();
-            continue;
-          }
-
-          if (resolvedCommand?.type === "retry") {
-            const previous = lastJobs.get(senderChatId);
-            if (!previous) {
-              await sendReply(msg.chat.id, "No previous job available to retry.");
-              stopTypingIndicator();
+            offset = update.update_id + 1;
+            const callback = update.callback_query;
+            if (callback) {
+              await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ callback_query_id: callback.id }),
+              });
+            }
+            const msg = update.message ?? callback?.message;
+            const messageText = update.message?.text ??
+              (callback?.data === "cancel" ? "/cancel" : callback?.data === "retry" ? "/retry" : undefined);
+            if (!msg || !messageText) continue;
+            // Telegram `msg.date` is Unix time in seconds; ignore messages older than 120s
+            const maxAgeSeconds = Number(process.env.TELEGRAM_MAX_MESSAGE_AGE_SEC ?? 120);
+            const messageDate = update.message?.date;
+            if (messageDate && Math.floor(Date.now() / 1000) - messageDate > maxAgeSeconds) {
+              console.log(`Skipped stale Telegram message (${messageText.slice(0, 40)}...)`);
               continue;
             }
-            resolvedCommand = {
-              type: "run",
-              mode: "continue",
-              projectName: previous.projectName,
-              prompt: previous.prompt,
-              ...(previous.sessionId ? { sessionId: previous.sessionId } : {}),
-            };
-          }
 
-          if (!resolvedCommand) {
-            const pendingProject = conversation.pendingPrompt
-              ? await findProject(messageText)
-              : undefined;
-
-            if (conversation.pendingPrompt && pendingProject) {
-              resolvedCommand = {
-                type: "run",
-                mode: "continue",
-                projectName: pendingProject.projectName,
-                prompt: conversation.pendingPrompt,
-                sessionId: pendingProject.sessionId,
-              };
-            } else if (
-              conversation.pendingPrompt &&
-              conversation.activeProject &&
-              isConfirmation(messageText)
-            ) {
-              resolvedCommand = {
-                type: "run",
-                mode: "continue",
-                projectName: conversation.activeProject,
-                prompt: conversation.pendingPrompt,
-              };
+            const senderChatId = String(msg.chat.id);
+            if (senderChatId !== allowedChatId) {
+              console.warn(`Ignored message from unauthorized chat ID: ${senderChatId}`);
+              continue;
             }
 
-            if (!resolvedCommand) {
-              const routed = await routeNaturalLanguageMessage(messageText, {
-                activeProject: conversation.activeProject,
-                pendingPrompt: conversation.pendingPrompt,
-              });
+            if (messageText.length > maxMessageLength) {
+              await reply(msg.chat.id, `Message is too long. Maximum length is ${maxMessageLength} characters.`);
+              continue;
+            }
 
-              if (routed.type === "list") {
-                resolvedCommand = { type: "list" };
-              } else if (routed.type === "clarify") {
-                updateConversation(senderChatId, {
-                  pendingPrompt: routed.pendingPrompt,
-                });
-                await sendReply(msg.chat.id, routed.message);
+            const now = Date.now();
+            const previousMessageAt = lastMessageAt.get(senderChatId) ?? 0;
+            if (now - previousMessageAt < minMessageIntervalMs) {
+              await reply(msg.chat.id, "Please wait a moment before sending another request.");
+              continue;
+            }
+            lastMessageAt.set(senderChatId, now);
+
+            const conversation = getConversation(senderChatId);
+            const history = getConversationHistory(senderChatId, 12);
+            appendConversationMessage(senderChatId, "user", messageText);
+
+            const stopTypingIndicator = startTypingIndicator(msg.chat.id);
+
+            try {
+              const parsed = parseChatCommand(messageText);
+              const customCommands = await loadCustomCommands();
+              const knownProjects: KnownProject[] = (await listProjectSessions()).map(
+                (project) => ({
+                  projectName: project.projectName,
+                  sessionId: project.sessionId,
+                })
+              );
+
+              let resolvedCommand: CommandIntent | null = null;
+
+              if (parsed) resetPending(senderChatId);
+
+              if (parsed?.type === "commands") {
+                await reply(
+                  msg.chat.id,
+                  customCommands.length === 0
+                    ? "No custom commands configured. Set PEEKY_CUSTOM_COMMANDS_PATH or create data/custom-commands.json."
+                    : `Custom commands:\n${customCommands.map((c) => `/${c.name}${c.projectName ? ` (${c.projectName})` : ""}`).join("\n")}`
+                );
                 stopTypingIndicator();
                 continue;
-              } else {
-                resolvedCommand = {
-                  type: "run",
-                  mode: routed.mode,
-                  projectName: routed.projectName,
-                  prompt: routed.prompt,
-                  ...(routed.sessionId !== undefined
-                    ? { sessionId: routed.sessionId }
-                    : {}),
-                };
               }
-            }
-          }
 
-          if (resolvedCommand.type === "list") {
-            const sessions = await listProjectSessions();
-            if (sessions.length === 0) {
-              await sendReply(msg.chat.id, "No saved project sessions yet.");
-            } else {
-              const listText = sessions
-                .map((s) => `• ${s.projectName} (${s.sessionId})`)
-                .join("\n");
-              await sendReply(msg.chat.id, `Saved projects:\n${listText}`);
-            }
-            stopTypingIndicator();
-            continue;
-          }
-
-          if (resolvedCommand.type !== "run") {
-            stopTypingIndicator();
-            continue;
-          }
-
-          let sessionId = resolvedCommand.sessionId;
-          if (resolvedCommand.mode === "continue") {
-            const existing = await getProjectSession(resolvedCommand.projectName);
-            if (!existing) {
-              await sendReply(
-                msg.chat.id,
-                `No saved session found for "${resolvedCommand.projectName}". Use /build first or check /projects.`
-              );
-              stopTypingIndicator();
-              continue;
-            }
-            sessionId = existing.sessionId;
-          }
-
-          updateConversation(senderChatId, {
-            activeProject: resolvedCommand.projectName,
-            activeSessionId: sessionId ?? null,
-            pendingPrompt: null,
-          });
-
-          let progressMessageId: number | undefined;
-          let lastProgress = "";
-          let progressTimer: ReturnType<typeof setTimeout> | undefined;
-          const updateProgress = (message: string) => {
-            lastProgress = message;
-            if (!progressMessageId || progressTimer) return;
-            progressTimer = setTimeout(() => {
-              progressTimer = undefined;
-              if (progressMessageId && lastProgress) {
-                void editReply(msg.chat.id, progressMessageId, `🚀 ${lastProgress}`);
+              if (parsed?.type === "help") {
+                const command = messageText.trim().split(/\s+/)[0]?.toLowerCase().replace(/^\//, "") ?? "";
+                const custom = customCommands.find((c) => c.name === command);
+                if (custom) {
+                  const extra = messageText.trim().slice(command.length + 1).trim();
+                  const projectName = custom.projectName ?? conversation.activeProject;
+                  if (!projectName) {
+                    await reply(msg.chat.id, `Which project should I run /${custom.name} for? Set an active project or add projectName in custom commands config.`);
+                    stopTypingIndicator();
+                    continue;
+                  }
+                  const prompt = extra ? `${custom.prompt}\n\nAdditional context:\n${extra}` : custom.prompt;
+                  resolvedCommand = { type: "run", mode: "continue", projectName, prompt };
+                } else {
+                  await reply(msg.chat.id, parsed.message);
+                  stopTypingIndicator();
+                  continue;
+                }
               }
-            }, 300);
-          };
 
-          const { position, promise } = enqueueOpenCodeJob({
-            projectName: resolvedCommand.projectName,
-            prompt: resolvedCommand.prompt,
-            onProgress: updateProgress,
-            ...(sessionId !== undefined ? { sessionId } : {}),
-          });
-          lastJobs.set(senderChatId, {
-            projectName: resolvedCommand.projectName,
-            prompt: resolvedCommand.prompt,
-            ...(sessionId !== undefined ? { sessionId } : {}),
-          });
+              if (parsed?.type === "logs") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (!projectName) {
+                  await reply(msg.chat.id, "Which project should I show logs for? Use /logs <project>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const job = getLatestJobForProject(projectName);
+                if (!job) {
+                  await reply(msg.chat.id, `No job history found for ${projectName}.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                const logPath = job.workspaceDir ? `${job.workspaceDir}/opencode-run.jsonl` : null;
+                let logTail = "No log file.";
+                if (logPath) {
+                  try {
+                    const raw = await fs.readFile(logPath, "utf8");
+                    const lines = raw.trim().split("\n");
+                    logTail = lines.slice(-20).join("\n").slice(-3500) || "(empty log)";
+                  } catch {
+                    logTail = "Log file not found.";
+                  }
+                }
+                await reply(
+                  msg.chat.id,
+                  `Latest job for ${projectName}: ${job.status}\n${job.error ? `Error: ${job.error}\n` : ""}\n${logTail}`
+                );
+                stopTypingIndicator();
+                continue;
+              }
 
-          const statusPrefix =
-            position > 0
-              ? `⏳ Queued ${resolvedCommand.projectName} (waiting for active run to finish)...`
-              : `🚀 ${resolvedCommand.mode === "continue" ? "Continuing" : "Starting"} ${resolvedCommand.projectName} on your Mac...`;
+              if (parsed?.type === "history") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (!projectName) {
+                  await reply(msg.chat.id, "Which project should I show history for? Use /history <project>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const jobs = listJobsForProject(projectName, 10);
+                if (jobs.length === 0) {
+                  await reply(msg.chat.id, `No job history found for ${projectName}.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                const lines = jobs.map((j, i) => {
+                  const when = j.createdAt.slice(0, 16).replace("T", " ");
+                  const err = j.error ? ` - ${j.error.slice(0, 60)}` : "";
+                  return `${i + 1}. ${j.status} ${when}${err}`;
+                });
+                await reply(msg.chat.id, `Job history for ${projectName}:\n${lines.join("\n")}`);
+                stopTypingIndicator();
+                continue;
+              }
 
-          progressMessageId = await sendReply(msg.chat.id, statusPrefix, {
-            inline_keyboard: [[{ text: "Cancel", callback_data: "cancel" }]],
-          });
+              if (parsed?.type === "template") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (parsed.template === null) {
+                  const template = projectName ? await getProjectTemplate(projectName) : null;
+                  await reply(
+                    msg.chat.id,
+                    projectName
+                      ? `Template for ${projectName}: ${template ?? "none"}\nAvailable: ${listTemplateIds().join(", ")}`
+                      : `Use /template [project-name] | <${listTemplateIds().join("|")}|clear>.`
+                  );
+                  stopTypingIndicator();
+                  continue;
+                }
+                if (!projectName) {
+                  await reply(msg.chat.id, "Which project should I set the template for? Use /template <project> | <template>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const template = parsed.template || null;
+                if (template && !listTemplateIds().includes(template)) {
+                  await reply(msg.chat.id, `Unknown template "${template}". Available: ${listTemplateIds().join(", ")}`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                await setProjectTemplate(projectName, template);
+                await reply(
+                  msg.chat.id,
+                  template
+                    ? `Set template for ${projectName} to ${template}.`
+                    : `Cleared template for ${projectName}.`
+                );
+                stopTypingIndicator();
+                continue;
+              }
 
-          promise
-            .then(async (result) => {
-              if (result.summary.sessionId && resolvedCommand.mode !== "reply") {
-                  await saveProjectSession({
-                    projectName: resolvedCommand.projectName,
-                    sessionId: result.summary.sessionId,
-                    workspaceDir: result.workspaceDir,
-                  });
-                  updateConversation(senderChatId, {
-                    activeProject: resolvedCommand.projectName,
-                    activeSessionId: result.summary.sessionId,
-                  });
+              if (parsed?.type === "model") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (parsed.model === null) {
+                  const model = projectName ? await getProjectModel(projectName) : null;
+                  await reply(
+                    msg.chat.id,
+                    projectName
+                      ? `Model for ${projectName}: ${model ?? process.env.PEEKY_OPENCODE_MODEL ?? "OpenCode default"}`
+                      : "Use /model [project-name] | <provider/model> or /model [project-name] | clear."
+                  );
+                  stopTypingIndicator();
+                  continue;
+                }
+                if (!projectName) {
+                  await reply(msg.chat.id, "Which project should I set the model for? Use /model <project> | <provider/model>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const model = parsed.model || null;
+                await setProjectModel(projectName, model);
+                await reply(
+                  msg.chat.id,
+                  model
+                    ? `Set model for ${projectName} to ${model}.`
+                    : `Cleared model override for ${projectName}. Using default.`
+                );
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (
+                parsed?.type === "diff" ||
+                parsed?.type === "commit" ||
+                parsed?.type === "rollback" ||
+                parsed?.type === "pr"
+              ) {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                if (!projectName) {
+                  await reply(msg.chat.id, `Which project should I ${parsed.type}? Use /${parsed.type} <project>.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                const session = await getProjectSession(projectName);
+                const workspaceDir = session?.workspaceDir ?? getProjectWorkspacePath(projectName);
+                try {
+                  await fs.access(workspaceDir);
+                } catch {
+                  await reply(msg.chat.id, `No workspace found for "${projectName}".`);
+                  stopTypingIndicator();
+                  continue;
                 }
 
-              const status =
-                result.exitCode === 0 && result.summary.errors.length === 0
-                  ? "completed"
-                  : "failed";
-               await sendJobNotification({
-                projectName: resolvedCommand.projectName,
-                workspaceDir: result.workspaceDir,
-                status,
-                exitCode: result.exitCode,
-                sessionId: result.summary.sessionId,
-                toolsUsed: result.summary.toolsUsed,
-                finalText: result.summary.finalText,
-                 errors: result.summary.errors,
+                if (parsed.type === "diff") {
+                  const diff = await getGitDiffSummary(workspaceDir);
+                  await reply(msg.chat.id, diff);
+                } else if (parsed.type === "commit") {
+                  const message = parsed.message ?? `chore: update ${projectName}`;
+                  const result = await commitAllChanges(workspaceDir, message);
+                  await reply(
+                    msg.chat.id,
+                    result.ok
+                      ? result.committed
+                        ? `Committed ${projectName}:\n${result.stdout || message}`
+                        : `No changes to commit in ${projectName}.`
+                      : `Commit failed for ${projectName}:\n${result.stderr || result.stdout}`
+                  );
+                } else if (parsed.type === "rollback") {
+                  if (!parsed.confirm) {
+                    await reply(
+                      msg.chat.id,
+                      `Rollback discards uncommitted/stashed working tree changes for "${projectName}". Confirm with: /rollback ${projectName} confirm`
+                    );
+                  } else {
+                    const result = await rollbackChanges(workspaceDir);
+                    await reply(
+                      msg.chat.id,
+                      result.ok
+                        ? `Rolled back ${projectName}:\n${result.stdout}`
+                        : `Rollback failed for ${projectName}:\n${result.stderr || result.stdout}`
+                    );
+                  }
+                } else if (parsed.type === "pr") {
+                  const result = await createPullRequest(workspaceDir, parsed.title ?? undefined);
+                  await reply(
+                    msg.chat.id,
+                    result.ok
+                      ? `Pull request for ${projectName}:\n${result.stdout}`
+                      : `PR failed for ${projectName}:\n${result.stderr || result.stdout}`
+                  );
+                }
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (parsed?.type === "delete") {
+                const projectName = parsed.projectName ?? conversation.activeProject;
+                await reply(
+                  msg.chat.id,
+                  projectName
+                    ? `Delete "${projectName}" and all saved data?\nConfirm with: /delete ${projectName} confirm`
+                    : "Use /delete <project-name>. Add `confirm` to delete now: /delete <project-name> confirm."
+                );
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (parsed?.type === "delete-confirm") {
+                const session = await getProjectSession(parsed.projectName);
+                const projectName = session?.projectName ?? parsed.projectName;
+                const activeJob = getQueuedJobStatus().find(
+                  (job) =>
+                    job.projectName === safeProjectKey(projectName) ||
+                    job.projectName === safeProjectKey(parsed.projectName)
+                );
+                if (activeJob) {
+                  await reply(
+                    msg.chat.id,
+                    `Cannot delete "${projectName}" while it has an active or queued job. Wait for it to finish or cancel it first.`
+                  );
+                  stopTypingIndicator();
+                  continue;
+                }
+
+                const workspaceDir = getProjectWorkspacePath(projectName);
+                let workspaceExists = false;
+                try {
+                  await fs.access(workspaceDir);
+                  workspaceExists = true;
+                } catch {
+                  workspaceExists = false;
+                }
+                if (!session && !workspaceExists) {
+                  await reply(msg.chat.id, `No project named "${projectName}" was found.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+
+                const deletedWorkspace = await deleteProjectWorkspace(projectName, session?.workspaceDir);
+                const deletedSession = await deleteProjectSession(projectName);
+                const deletedJobs = deleteJobsForProject(projectName);
+                const deletedConversations = deleteProjectConversationData(projectName);
+                const projectKey = safeProjectKey(projectName);
+                for (const [chatId, job] of lastJobs) {
+                  if (safeProjectKey(job.projectName) === projectKey) {
+                    lastJobs.delete(chatId);
+                  }
+                }
+                await reply(
+                  msg.chat.id,
+                  `Deleted "${projectName}" and moved data to trash:\n` +
+                    `- Workspace: ${deletedWorkspace.removed ? `moved to ${deletedWorkspace.trashedTo}` : "not present"}\n` +
+                    `- Session: ${deletedSession ? "removed" : "not present"}\n` +
+                    `- Job history: ${deletedJobs} record(s)\n` +
+                    `- Conversation history: ${deletedConversations} chat(s)`
+                );
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (
+                parsed?.type === "list" ||
+                parsed?.type === "status" ||
+                parsed?.type === "cancel" ||
+                parsed?.type === "retry" ||
+                parsed?.type === "run"
+              ) {
+                resolvedCommand = parsed;
+              }
+
+              if (parsed?.type === "collect") {
+                let mode = parsed.mode;
+                let projectName = parsed.projectName;
+                let prompt = parsed.prompt;
+                let slot = parsed.slot;
+
+                if (
+                  mode === "continue" &&
+                  !projectName &&
+                  prompt !== null &&
+                  conversation.activeProject
+                ) {
+                  resolvedCommand = {
+                    type: "run",
+                    mode: "continue",
+                    projectName: conversation.activeProject,
+                    prompt,
+                  };
+                } else if (mode === "continue" && !projectName && conversation.activeProject) {
+                  projectName = conversation.activeProject;
+                  slot = "prompt";
+                } else if (
+                  mode === "continue" &&
+                  projectName &&
+                  prompt === null &&
+                  conversation.activeProject &&
+                  projectName.trim().toLowerCase() === conversation.activeProject.toLowerCase()
+                ) {
+                  projectName = conversation.activeProject;
+                  slot = "prompt";
+                } else if (
+                  mode === "continue" &&
+                  projectName &&
+                  prompt === null &&
+                  conversation.activeProject &&
+                  !knownProjects.some(
+                    (project) =>
+                      project.projectName.toLowerCase() === projectName?.trim().toLowerCase()
+                  )
+                ) {
+                  prompt = messageText.trim();
+                  projectName = conversation.activeProject;
+                  slot = "project";
+                }
+
+                if (resolvedCommand?.type !== "run") {
+                  const clarification = clarificationForSlot(mode, projectName, prompt, slot);
+                  updateConversation(senderChatId, {
+                    pendingAction: mode,
+                    pendingProject: projectName,
+                    pendingPrompt: prompt,
+                    pendingQuestion: clarification,
+                    pendingSlot: slot,
+                  });
+                  await reply(msg.chat.id, clarification);
+                  stopTypingIndicator();
+                  continue;
+                }
+              }
+
+              if (resolvedCommand?.type === "status") {
+                if (resolvedCommand.projectName) {
+                  const projectName = resolvedCommand.projectName;
+                  const session = await getProjectSession(projectName);
+                  if (!session) {
+                    await reply(msg.chat.id, `No saved project named "${projectName}". Check /projects.`);
+                    stopTypingIndicator();
+                    continue;
+                  }
+                  const model = await getProjectModel(projectName);
+                  const template = await getProjectTemplate(projectName);
+                  const latest = getLatestJobForProject(projectName);
+                  let workspace = "missing";
+                  try {
+                    await fs.access(session.workspaceDir);
+                    workspace = session.workspaceDir;
+                  } catch {
+                    workspace = `${session.workspaceDir} (missing)`;
+                  }
+                  const jobLine = latest
+                    ? `${latest.status} at ${latest.updatedAt.slice(0, 16).replace("T", " ")}${latest.error ? ` - ${latest.error}` : ""}`
+                    : "none";
+                  await reply(
+                    msg.chat.id,
+                    [
+                      `Project: ${projectName}`,
+                      `Session: ${session.sessionId}`,
+                      `Model: ${model ?? process.env.PEEKY_OPENCODE_MODEL ?? "OpenCode default"}`,
+                      `Template: ${template ?? "none"}`,
+                      `Workspace: ${workspace}`,
+                      `Latest job: ${jobLine}`,
+                    ].join("\n")
+                  );
+                  stopTypingIndicator();
+                  continue;
+                }
+                const jobs = getQueuedJobStatus();
+                const activeModel = conversation.activeProject
+                  ? await getProjectModel(conversation.activeProject)
+                  : null;
+                const modelLine = `Model: ${activeModel ?? process.env.PEEKY_OPENCODE_MODEL ?? "OpenCode default"}`;
+                await reply(
+                  msg.chat.id,
+                  jobs.length === 0
+                    ? `No active or queued jobs.\n${modelLine}`
+                    : `${jobs
+                        .map((job) => `${job.running ? "🚀 Running" : "⏳ Queued"}: ${job.projectName}`)
+                        .join("\n")}\n${modelLine}`
+                );
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (resolvedCommand?.type === "cancel") {
+                const projectName = resolvedCommand.projectName ?? conversation.activeProject;
+                if (!projectName) {
+                  await reply(msg.chat.id, "No active project to cancel. Use /cancel <project>.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                const cancelledRunning = stopProjectJob(projectName);
+                if (cancelledRunning) {
+                  await reply(msg.chat.id, `🛑 Cancelling ${projectName}...`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                const latest = getLatestJobForProject(projectName);
+                if (latest?.status === "queued") {
+                  cancelQueuedJob(latest.jobId);
+                  markQueuedJobCancelled(latest.jobId);
+                  await reply(msg.chat.id, `🛑 Cancelled queued job for ${projectName}.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                await reply(msg.chat.id, "No active or queued job to cancel.");
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (resolvedCommand?.type === "retry") {
+                const previous = lastJobs.get(senderChatId);
+                if (!previous) {
+                  await reply(msg.chat.id, "No previous job available to retry.");
+                  stopTypingIndicator();
+                  continue;
+                }
+                resolvedCommand = {
+                  type: "run",
+                  mode: "continue",
+                  projectName: previous.projectName,
+                  prompt: previous.prompt,
+                  ...(previous.sessionId ? { sessionId: previous.sessionId } : {}),
+                };
+              }
+
+              if (!resolvedCommand) {
+                const followUp = resolveFollowUp(messageText, conversation, knownProjects);
+                if (followUp?.type === "run") {
+                  resolvedCommand = followUp;
+                } else if (followUp?.type === "clarify") {
+                  updateConversation(senderChatId, {
+                    pendingAction: followUp.action,
+                    pendingProject: followUp.projectName,
+                    pendingPrompt: followUp.prompt,
+                    pendingQuestion: followUp.message,
+                    pendingSlot: followUp.slot,
+                  });
+                  await reply(msg.chat.id, followUp.message);
+                  stopTypingIndicator();
+                  continue;
+                }
+              }
+
+              if (!resolvedCommand) {
+                const routed = await routeNaturalLanguageMessage(messageText, {
+                  activeProject: conversation.activeProject,
+                  pendingPrompt: conversation.pendingPrompt,
+                  pendingAction: conversation.pendingAction,
+                  pendingProject: conversation.pendingProject,
+                  pendingSlot: conversation.pendingSlot,
+                  history,
+                });
+
+                if (routed.type === "list") {
+                  resolvedCommand = { type: "list" };
+                } else if (routed.type === "clarify") {
+                  updateConversation(senderChatId, {
+                    pendingAction: routed.pendingAction,
+                    pendingProject: routed.pendingProject,
+                    pendingPrompt: routed.pendingPrompt,
+                    pendingQuestion: routed.message,
+                    pendingSlot: routed.pendingSlot,
+                  });
+                  await reply(msg.chat.id, routed.message);
+                  stopTypingIndicator();
+                  continue;
+                } else {
+                  resolvedCommand = {
+                    type: "run",
+                    mode: routed.mode,
+                    projectName: routed.projectName,
+                    prompt: routed.prompt,
+                    ...(routed.sessionId !== undefined
+                      ? { sessionId: routed.sessionId }
+                      : {}),
+                  };
+                }
+              }
+
+              if (resolvedCommand.type === "list") {
+                const sessions = await listProjectSessions();
+                if (sessions.length === 0) {
+                  await reply(msg.chat.id, "No saved project sessions yet.");
+                } else {
+                  const listText = sessions
+                    .map((s) => `• ${s.projectName} (${s.sessionId})`)
+                    .join("\n");
+                  await reply(msg.chat.id, `Saved projects:\n${listText}`);
+                }
+                stopTypingIndicator();
+                continue;
+              }
+
+              if (resolvedCommand.type !== "run") {
+                stopTypingIndicator();
+                continue;
+              }
+
+              let sessionId = resolvedCommand.sessionId;
+              if (resolvedCommand.mode === "continue") {
+                const existing = await getProjectSession(resolvedCommand.projectName);
+                if (!existing) {
+                  await reply(
+                    msg.chat.id,
+                    `No saved session found for "${resolvedCommand.projectName}". Use /build first or check /projects.`
+                  );
+                  stopTypingIndicator();
+                  continue;
+                }
+                sessionId = existing.sessionId;
+              }
+
+              updateConversation(senderChatId, {
+                activeProject: resolvedCommand.projectName,
+                activeSessionId: sessionId ?? null,
+                pendingAction: null,
+                pendingProject: null,
+                pendingPrompt: null,
+                pendingQuestion: null,
+                pendingSlot: null,
+              });
+
+              let progressMessageId: number | undefined;
+              let lastProgress = "";
+              let progressTimer: ReturnType<typeof setTimeout> | undefined;
+              const updateProgress = (message: string) => {
+                lastProgress = message;
+                if (!progressMessageId || progressTimer) return;
+                progressTimer = setTimeout(() => {
+                  progressTimer = undefined;
+                  if (progressMessageId && lastProgress) {
+                    void editReply(msg.chat.id, progressMessageId, `🚀 ${lastProgress}`);
+                  }
+                }, 300);
+              };
+
+               const model = await getProjectModel(resolvedCommand.projectName);
+               const template = await getProjectTemplate(resolvedCommand.projectName);
+               const prompt = applyTemplate(template, resolvedCommand.prompt);
+               const { position, promise } = enqueueOpenCodeJob({
+                 projectName: resolvedCommand.projectName,
+                 prompt,
+                 mode: resolvedCommand.mode,
+                 onProgress: updateProgress,
+                 ...(sessionId !== undefined ? { sessionId } : {}),
+                 ...(model ? { model } : {}),
                });
-             }).catch(async (err) => {
-               console.error("Job notification failed:", err);
-               await sendReply(msg.chat.id, "⚠️ The job finished, but its final notification could not be delivered.");
-             })
-            .catch(async (err) => {
-              await sendReply(
-                msg.chat.id,
-                `❌ Job failed: ${err instanceof Error ? err.message : String(err)}`,
-                { inline_keyboard: [[{ text: "Retry", callback_data: "retry" }]] }
-              );
-            })
-            .finally(() => {
-              if (progressTimer) clearTimeout(progressTimer);
+
+              lastJobs.set(senderChatId, {
+                projectName: resolvedCommand.projectName,
+                prompt: resolvedCommand.prompt,
+                ...(sessionId !== undefined ? { sessionId } : {}),
+              });
+
+              const statusPrefix =
+                position > 0
+                  ? `⏳ Queued ${resolvedCommand.projectName} (waiting for active run to finish)...`
+                  : `🚀 ${resolvedCommand.mode === "continue" ? "Continuing" : "Starting"} ${resolvedCommand.projectName} on your Mac...`;
+
+              progressMessageId = await reply(msg.chat.id, statusPrefix, {
+                inline_keyboard: [[{ text: "Cancel", callback_data: "cancel" }]],
+              });
+
+              promise
+                .then(async (result) => {
+                   if (result.summary.sessionId && resolvedCommand.mode !== "reply") {
+                     const model = await getProjectModel(resolvedCommand.projectName);
+                     const template = await getProjectTemplate(resolvedCommand.projectName);
+                     await saveProjectSession({
+                       projectName: resolvedCommand.projectName,
+                       sessionId: result.summary.sessionId,
+                       workspaceDir: result.workspaceDir,
+                       model,
+                       template,
+                     });
+
+                    updateConversation(senderChatId, {
+                      activeProject: resolvedCommand.projectName,
+                      activeSessionId: result.summary.sessionId,
+                    });
+                  }
+
+                  const status =
+                    result.exitCode === 0 && result.summary.errors.length === 0
+                      ? "completed"
+                      : "failed";
+                   const payload: JobNotificationPayload = {
+                     projectName: resolvedCommand.projectName,
+                     workspaceDir: result.workspaceDir,
+                     gitBranch: result.gitBranch,
+                     status,
+                     exitCode: result.exitCode,
+                     errors: result.summary.errors,
+                     toolsUsed: result.summary.toolsUsed,
+                     finalText: result.summary.finalText,
+                     sessionId: result.summary.sessionId,
+                   };
+
+
+                  try {
+                    await sendJobNotification(payload);
+                    appendConversationMessage(
+                      senderChatId,
+                      "assistant",
+                      formatJobNotification(payload)
+                    );
+                  } catch (notifyErr) {
+                    console.error("Job notification failed:", notifyErr);
+                    await reply(
+                      msg.chat.id,
+                      "⚠️ The job finished, but its final notification could not be delivered."
+                    );
+                  }
+                })
+                .catch(async (err) => {
+                  console.error("Job failed:", err);
+                  await reply(
+                    msg.chat.id,
+                    `❌ Job failed: ${err instanceof Error ? err.message : String(err)}`,
+                    { inline_keyboard: [[{ text: "Retry", callback_data: "retry" }]] }
+                  );
+                })
+                .finally(() => {
+                  if (progressTimer) clearTimeout(progressTimer);
+                  stopTypingIndicator();
+                });
+            } catch (err) {
               stopTypingIndicator();
-            });
-          } catch (err) {
-            stopTypingIndicator();
-            throw err;
+              throw err;
+            }
           }
         }
-      }
       } catch (err) {
         if (!signal.aborted) {
           console.error("Telegram poller error:", err);
