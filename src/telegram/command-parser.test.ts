@@ -91,6 +91,11 @@ test("/status accepts a project name", () => {
   assert.deepEqual(parseChatCommand("/health my app"), { type: "status", projectName: "my app" });
 });
 
+test("/cancel accepts an optional project name", () => {
+  assert.deepEqual(parseChatCommand("/cancel"), { type: "cancel", projectName: null });
+  assert.deepEqual(parseChatCommand("/cancel clocktick"), { type: "cancel", projectName: "clocktick" });
+});
+
 test("unknown slash commands return help", () => {
   const result = parseChatCommand("/check now");
   assert.equal(result?.type, "help");

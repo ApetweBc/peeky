@@ -153,7 +153,7 @@ Use these commands in the authorized chat:
 /pr [project-name] | [title]
 /delete project-name
 /delete project-name confirm
-/cancel
+/cancel [project-name]
 /retry
 ```
 
@@ -180,8 +180,8 @@ OpenCode default. `/template` sets a per-project starter template (React, Node, 
 and prepends a template-specific prompt prefix to build/continue jobs. `/status
 [project]` shows the current default/active model, or per-project session, model,
 template, workspace, and latest job details. `/logs [project]` shows the latest job
-status and log tail. `/cancel` cancels a running job or a queued job for the
-active project.
+status and log tail. `/cancel [project]` cancels a running or queued job for the
+named project, defaulting to the active project.
 
 `/diff`, `/commit`, `/rollback`, and `/pr` operate on the active project when no
 project name is supplied. Peeky creates a git branch per job in the project

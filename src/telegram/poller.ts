@@ -65,7 +65,8 @@ interface TelegramUpdate {
 }
 
 type CommandIntent =
-  | { type: "list" | "cancel" | "retry" | "commands" }
+  | { type: "list" | "retry" | "commands" }
+  | { type: "cancel"; projectName: string | null }
   | { type: "status"; projectName: string | null }
   | {
       type: "run";
@@ -677,9 +678,9 @@ export function startTelegramPoller(signal: AbortSignal): void {
               }
 
               if (resolvedCommand?.type === "cancel") {
-                const projectName = conversation.activeProject;
+                const projectName = resolvedCommand.projectName ?? conversation.activeProject;
                 if (!projectName) {
-                  await reply(msg.chat.id, "No active project to cancel.");
+                  await reply(msg.chat.id, "No active project to cancel. Use /cancel <project>.");
                   stopTypingIndicator();
                   continue;
                 }

@@ -1,5 +1,6 @@
 export type ParsedChatCommand =
-  | { type: "list" | "cancel" | "retry" | "commands" }
+  | { type: "list" | "retry" | "commands" }
+  | { type: "cancel"; projectName: string | null }
   | { type: "status"; projectName: string | null }
   | { type: "logs" | "history"; projectName: string | null }
   | { type: "diff"; projectName: string | null }
@@ -45,7 +46,7 @@ export const COMMAND_HELP: Record<string, string> = {
   rollback: "/rollback <project> confirm",
   pr: "/pr [project] | [title]",
   delete: "/delete <project> and /delete <project> confirm",
-  cancel: "/cancel",
+  cancel: "/cancel [project]",
   retry: "/retry",
   commands: "/commands (show custom commands)",
 };
@@ -108,7 +109,11 @@ export function parseChatCommand(rawText: string): ParsedChatCommand | null {
     const projectName = text.split(/\s+/).slice(1).join(" ").trim();
     return projectName ? { type: "status", projectName } : { type: "status", projectName: null };
   }
-  if (lower === "/cancel") return { type: "cancel" };
+  if (lower === "/cancel") return { type: "cancel", projectName: null };
+  if (lower.startsWith("/cancel ")) {
+    const projectName = text.slice("/cancel ".length).trim();
+    return { type: "cancel", projectName: projectName || null };
+  }
   if (lower === "/retry") return { type: "retry" };
   if (lower === "/commands") return { type: "commands" };
 
