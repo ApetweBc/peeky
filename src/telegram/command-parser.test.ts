@@ -161,6 +161,16 @@ test("/template parses set, clear, and query", () => {
     projectName: null,
     template: null,
   });
+  assert.deepEqual(parseChatCommand("/template mobile | expo"), {
+    type: "template",
+    projectName: "mobile",
+    template: "expo",
+  });
+  assert.deepEqual(parseChatCommand("/template custom | https://github.com/ExampleOrg/MyStarter"), {
+    type: "template",
+    projectName: "custom",
+    template: "https://github.com/ExampleOrg/MyStarter",
+  });
 });
 
 test("/commands parses", () => {

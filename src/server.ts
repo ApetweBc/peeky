@@ -3,6 +3,7 @@ import "dotenv/config";
 import express from "express";
 import {
   enqueueOpenCodeJob,
+  QueueLimitError,
   recoverQueuedJobs,
   stopJobQueue,
 } from "./jobs/queue.js";
@@ -12,7 +13,7 @@ import { migrateLegacySessions } from "./persistence/session-store.js";
 import { markInterruptedJobsFailed } from "./persistence/job-store.js";
 import { installShutdownHandlers } from "./runtime/shutdown.js";
 import { startTelegramPoller } from "./telegram/poller.js";
-import { getQueuedJobStatus } from "./jobs/queue.js";
+import { requireProjectName } from "./projects/project-name.js";
 
 async function main(): Promise<void> {
   await migrateLegacySessions();
@@ -26,14 +27,15 @@ async function main(): Promise<void> {
   }
 
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "64kb" }));
 
   const port = Number(process.env.PORT ?? 3030);
+  const host = process.env.PEEKY_HOST ?? "127.0.0.1";
   const bridgeToken = process.env.BRIDGE_TOKEN ?? "";
   const abortController = new AbortController();
 
   app.get("/health", (_req, res) => {
-    res.json({ status: "ok", service: "peeky", jobs: getQueuedJobStatus() });
+    res.json({ status: "ok", service: "peeky" });
   });
 
   app.post("/api/build", async (req, res) => {
@@ -42,21 +44,29 @@ async function main(): Promise<void> {
     }
 
     const { projectName, prompt, sessionId } = req.body ?? {};
-    if (!projectName || !prompt) {
-      return res.status(400).json({ error: "projectName and prompt are required" });
+    if (typeof projectName !== "string" || typeof prompt !== "string" || !projectName || !prompt) {
+      return res.status(400).json({ error: "projectName and prompt are required strings" });
+    }
+    if (sessionId !== undefined && typeof sessionId !== "string") {
+      return res.status(400).json({ error: "sessionId must be a string" });
+    }
+
+    let canonicalProjectName: string;
+    try {
+      canonicalProjectName = requireProjectName(projectName);
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
 
     try {
-      const { promise } = enqueueOpenCodeJob({ projectName, prompt, sessionId });
-      const result = await promise;
-      console.log("Completed:", {
-        workspaceDir: result.workspaceDir,
-        exitCode: result.exitCode,
-        sessionId: result.summary.sessionId,
-        toolsUsed: result.summary.toolsUsed,
-        assistantReply: result.summary.finalText,
-        errors: result.summary.errors,
+      const { promise } = enqueueOpenCodeJob({
+        projectName: canonicalProjectName,
+        prompt,
+        mode: sessionId ? "continue" : "build",
+        ...(sessionId !== undefined ? { sessionId } : {}),
       });
+      const result = await promise;
+      console.log(`Completed job for ${canonicalProjectName} with exit code ${result.exitCode}`);
 
       const status =
         result.exitCode === 0 && result.summary.errors.length === 0
@@ -64,7 +74,7 @@ async function main(): Promise<void> {
           : "failed";
 
       await sendJobNotification({
-        projectName,
+        projectName: canonicalProjectName,
         workspaceDir: result.workspaceDir,
         status,
         exitCode: result.exitCode,
@@ -75,22 +85,25 @@ async function main(): Promise<void> {
       });
       return res.status(result.exitCode === 0 ? 200 : 500).json({
         status: result.exitCode === 0 ? "completed" : "failed",
-        projectName,
+        projectName: canonicalProjectName,
         workspaceDir: result.workspaceDir,
         exitCode: result.exitCode,
         logPath: result.logPath,
       });
     } catch (err) {
-      console.error("Job failed:", err);
+      if (err instanceof QueueLimitError) {
+        return res.status(503).json({ error: err.message });
+      }
+      console.error(`Job failed for ${canonicalProjectName}`);
       return res.status(500).json({
         status: "failed",
-        projectName,
+        projectName: canonicalProjectName,
         error: err instanceof Error ? err.message : String(err),
       });
     }
   });
 
-  const server = app.listen(port, "127.0.0.1");
+  const server = app.listen(port, host);
   server.on("error", (err) => {
     console.error("Bridge server error:", err);
     abortController.abort();
@@ -105,7 +118,7 @@ async function main(): Promise<void> {
     },
   });
   server.once("listening", () => {
-    console.log(`Bridge listening on http://127.0.0.1:${port}`);
+    console.log(`Bridge listening on http://${host}:${port}`);
     startTelegramPoller(abortController.signal);
   });
 }

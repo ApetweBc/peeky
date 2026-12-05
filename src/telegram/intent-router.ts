@@ -5,6 +5,8 @@ import type {
 } from "../persistence/conversation-store.js";
 import { listProjectSessions } from "../persistence/session-store.js";
 import { cleanPrompt } from "./conversation-flow.js";
+import { fetchTextWithLimit, type BoundedTextResponse } from "../runtime/fetch.js";
+import { requireSecureRemoteUrl } from "../runtime/url.js";
 
 export type RoutedIntent =
   | { type: "list" }
@@ -46,10 +48,24 @@ export async function routeNaturalLanguageMessage(
   context: RoutingContext = {}
 ): Promise<RoutedIntent> {
   const apiKey = process.env.LLM_ROUTER_API_KEY;
-  const baseUrl = (process.env.LLM_ROUTER_BASE_URL ?? "https://api.openai.com/v1").replace(
-    /\/+$/,
-    ""
-  );
+  let baseUrl: string;
+  try {
+    baseUrl = requireSecureRemoteUrl(
+      process.env.LLM_ROUTER_BASE_URL ?? "https://api.openai.com/v1",
+      "LLM_ROUTER_BASE_URL"
+    )
+      .toString()
+      .replace(/\/+$/, "");
+  } catch (err) {
+    return {
+      type: "clarify",
+      pendingPrompt: context.pendingPrompt ?? userText,
+      pendingAction: context.pendingAction ?? null,
+      pendingProject: context.pendingProject ?? null,
+      pendingSlot: context.pendingSlot ?? null,
+      message: err instanceof Error ? err.message : "Invalid LLM router URL",
+    };
+  }
   const model = process.env.LLM_ROUTER_MODEL ?? "gpt-4o-mini";
   const fallbackModel = process.env.LLM_ROUTER_FALLBACK_MODEL;
 
@@ -110,38 +126,48 @@ export async function routeNaturalLanguageMessage(
     '{"action":"build|continue|list|clarify","projectName":"kebab-case-name","prompt":"clear engineering prompt","nextAction":"build|continue","clarification":"one short question if needed"}',
   ].join("\n");
 
-  let response: Response | undefined;
+  let response: BoundedTextResponse | undefined;
   let lastError = "unknown error";
   for (const candidate of [model, fallbackModel].filter((value): value is string => Boolean(value))) {
-    response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: candidate,
-        temperature: 0.1,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...(context.history ?? []).map((turn) => ({
-            role: turn.role,
-            content: turn.text,
-          })),
-          { role: "user", content: userText },
-        ],
-      }),
-    });
-    if (response.ok) break;
-    lastError = `${response.status}: ${await response.text().catch(() => "")}`;
+    try {
+      response = await fetchTextWithLimit(
+        `${baseUrl}/chat/completions`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: candidate,
+            temperature: 0.1,
+            max_tokens: 800,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: systemPrompt },
+              ...(context.history ?? []).map((turn) => ({
+                role: turn.role,
+                content: turn.text,
+              })),
+              { role: "user", content: userText },
+            ],
+          }),
+        },
+        15_000,
+        256 * 1024
+      );
+      if (response.ok) break;
+      lastError = `${response.status}: ${response.text.slice(0, 500)}`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
   }
 
   if (!response?.ok) {
     throw new Error(`LLM router request failed (${lastError})`);
   }
 
-  const data = (await response.json()) as {
+  const data = JSON.parse(response.text) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   const rawContent = data.choices?.[0]?.message?.content ?? "{}";

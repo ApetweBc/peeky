@@ -9,6 +9,10 @@ TEMPLATE="$PROJECT_DIR/deploy/launchd/$LABEL.plist.template"
 DOMAIN="gui/$(id -u)"
 
 mkdir -p "$PLIST_DIR" "$PROJECT_DIR/logs" "$PROJECT_DIR/data"
+chmod 700 "$PROJECT_DIR/logs" "$PROJECT_DIR/data"
+chmod 600 "$PROJECT_DIR"/logs/*.log "$PROJECT_DIR"/data/*.sqlite* 2>/dev/null || true
+if [ -f "$PROJECT_DIR/.env" ]; then chmod 600 "$PROJECT_DIR/.env"; fi
+if [ -f "$PROJECT_DIR/sessions.json" ]; then chmod 600 "$PROJECT_DIR/sessions.json"; fi
 
 if [ "${1:-install}" = "uninstall" ]; then
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true

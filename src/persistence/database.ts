@@ -3,11 +3,14 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const dataDir = path.resolve(process.env.PEEKY_DATA_DIR ?? "data");
-fs.mkdirSync(dataDir, { recursive: true });
+fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+fs.chmodSync(dataDir, 0o700);
+const databasePath = path.resolve(process.env.PEEKY_DB_PATH ?? path.join(dataDir, "peeky.sqlite"));
 
-export const database = new DatabaseSync(
-  process.env.PEEKY_DB_PATH ?? path.join(dataDir, "peeky.sqlite")
-);
+export const database = new DatabaseSync(databasePath);
+for (const filePath of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
+  if (fs.existsSync(filePath)) fs.chmodSync(filePath, 0o600);
+}
 
 database.exec(`
   PRAGMA busy_timeout = 5000;
@@ -81,6 +84,17 @@ function ensureSessionColumn(name: string): void {
 
 ensureSessionColumn("model");
 ensureSessionColumn("template");
+
+function ensureJobColumn(name: string): void {
+  const columns = database.prepare("PRAGMA table_info(jobs)").all() as Array<{
+    name: string;
+  }>;
+  if (columns.some((column) => column.name === name)) return;
+  database.exec(`ALTER TABLE jobs ADD COLUMN ${name} TEXT`);
+}
+
+ensureJobColumn("mode");
+ensureJobColumn("template");
 
 database.exec(`
   UPDATE conversations

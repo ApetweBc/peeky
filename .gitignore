@@ -9,3 +9,8 @@ logs/
 !.env.example
 
 data/custom-commands.json
+data/
+sessions.json
+*.sqlite
+*.sqlite-*
+.envrc

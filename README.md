@@ -36,28 +36,26 @@ npm install
 
 ## Configuration
 
-Create a `.env` file in the repository root. Do not commit this file.
+Copy the sanitized template and set real values locally. Do not commit `.env`.
 
-```env
-PORT=3030
-BRIDGE_TOKEN=replace-with-a-local-bridge-token
-
-TELEGRAM_BOT_TOKEN=replace-with-your-bot-token
-TELEGRAM_CHAT_ID=replace-with-your-authorized-chat-id
-
-# Required for natural-language routing. Optional when using slash commands.
-LLM_ROUTER_API_KEY=replace-with-an-api-key
-LLM_ROUTER_BASE_URL=https://api.openai.com/v1
-LLM_ROUTER_MODEL=gpt-4.1-mini
-LLM_ROUTER_FALLBACK_MODEL=gpt-4o-mini
-
-# Optional outbound webhook notifications.
-NOTIFY_WEBHOOK_URL=
-NOTIFY_WEBHOOK_TOKEN=
+```bash
+cp .env.example .env
+chmod 600 .env
 ```
 
-`TELEGRAM_CHAT_ID` restricts the bot to one chat. Messages from other chats
-are ignored.
+See `.env.example` for the full list. Minimum setup:
+
+```env
+BRIDGE_TOKEN=replace-with-a-local-bridge-token
+TELEGRAM_BOT_TOKEN=replace-with-your-bot-token
+TELEGRAM_CHAT_ID=replace-with-your-authorized-chat-id
+# Optional but recommended:
+TELEGRAM_ALLOWED_USER_ID=replace-with-your-user-id
+```
+
+`TELEGRAM_CHAT_ID` restricts the bot to one chat. `TELEGRAM_ALLOWED_USER_ID`
+adds a second check for the specific Telegram user. The HTTP bridge binds to
+`127.0.0.1` by default and requires `Authorization: Bearer $BRIDGE_TOKEN`.
 
 The intent router is optional. Without `LLM_ROUTER_API_KEY`, use the explicit
 slash commands described below. A ChatGPT Plus subscription does not normally
@@ -144,7 +142,7 @@ Use these commands in the authorized chat:
 /logs [project-name]
 /history [project-name]
 /commands
-/template [project-name] | <react|node|python|rust|go|clear>
+/template [project-name] | <template-id|git-url|clear>
 /model [project-name] | <provider/model>
 /model [project-name] | clear
 /diff [project-name]
@@ -176,12 +174,54 @@ return usage help instead of being routed as natural language.
 `/model` sets a per-project OpenCode model override (for example
 `/model clocktick | opencode/big-pickle` or `/model clocktick | openai/gpt-4o`).
 Use `/model [project] | clear` to fall back to `PEEKY_OPENCODE_MODEL` or the
-OpenCode default. `/template` sets a per-project starter template (React, Node, Python, Rust, Go)
-and prepends a template-specific prompt prefix to build/continue jobs. `/status
-[project]` shows the current default/active model, or per-project session, model,
-template, workspace, and latest job details. `/logs [project]` shows the latest job
-status and log tail. `/cancel [project]` cancels a running or queued job for the
-named project, defaulting to the active project.
+OpenCode default. `/status [project]` shows the current default/active model, or
+per-project session, model, template, workspace, and latest job details. `/logs
+[project]` shows the latest job status and log tail. `/cancel [project]` cancels a
+running or queued job for the named project, defaulting to the active project.
+
+### Project templates and third-party scaffolds
+
+Set a template before the initial `/build`:
+
+```text
+/template web-app | nextjs
+/build web-app | Add a dashboard with authentication
+```
+
+The original `react`, `node`, `python`, `rust`, and `go` templates prepend short
+instructions to the OpenCode prompt. Curated scaffolds generate project files
+before OpenCode starts:
+
+| Template | Generator and prerequisites |
+| --- | --- |
+| `nextjs` | `create-next-app`; Node.js and `npx` |
+| `vite:<variant>` | `create-vite`; Node.js and npm. Variants include `react-ts`, `vue-ts`, `svelte-ts`, `vanilla-ts`, and the other presets listed by `/template` |
+| `expo` | `create-expo-app`; Node.js and `npx` |
+| `django` | `django-admin startproject`; Django installed on PATH |
+| `rails` | `rails new`; Ruby and Rails installed on PATH |
+| `laravel` | `laravel new --php`; PHP, Composer, and Laravel CLI installed on PATH |
+| `fastapi` | Official `fastapi/full-stack-fastapi-template` Git repository, including React, PostgreSQL, Docker Compose, and authentication |
+
+Curated CLI scaffolds use reviewed executable/argument definitions, never
+arbitrary user-provided shell commands. Their normal generators may download
+packages and run setup steps. Peeky checks that the required executable exists
+and applies a five-minute timeout by default; set `PEEKY_SCAFFOLD_TIMEOUT_MS` to
+override it. Missing runtimes are reported rather than installed automatically.
+
+To use a public Git repository as the scaffold instead:
+
+```text
+/template custom-app | https://github.com/example/react-starter
+/build custom-app | Add routing and a dashboard page
+```
+
+GitHub, GitLab, and Bitbucket HTTPS repository URLs are supported. Peeky clones
+the default branch shallowly, copies the files without `.git` metadata, and does
+not run repository setup scripts. Embedded credentials, SSH/local URLs,
+subdirectory links, and symbolic links are rejected. CLI and Git scaffolds only
+run during `/build`, never during `/continue`, and refuse to overwrite a
+non-empty workspace. Use a new project name if the initial scaffold fails after
+creating files.
 
 `/diff`, `/commit`, `/rollback`, and `/pr` operate on the active project when no
 project name is supplied. Peeky creates a git branch per job in the project
@@ -285,6 +325,16 @@ Uninstall the service without deleting application data:
 ```bash
 ./scripts/install-launchd.sh uninstall
 ```
+
+## Security Notes
+
+Peeky is intended for trusted local use on projects you control.
+
+- OpenCode can execute code in the target project. There is no OS sandbox; run Peeky as a normal unprivileged user and do not point it at untrusted repositories.
+- The bridge secrets and Telegram/router webhook secrets are not passed to OpenCode or scaffold commands. Provider credentials needed by OpenCode are passed to OpenCode only; treat prompts as code-execution-capable.
+- Keep `.env`, `data/`, `sessions.json`, and job logs private. They may contain local paths or sensitive context. If a secret was ever committed or shared, rotate it.
+- Use the official `opencode` binary from a trusted source. Peeky refuses unsafe project paths/symlinks and canonicalizes project names/workspaces.
+- Remote router/webhook URLs must use HTTPS outside localhost. The HTTP bridge has a 64 KB JSON body limit and enforces queue/concurrency limits.
 
 ## Runtime Data
 

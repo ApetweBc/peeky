@@ -3,6 +3,9 @@ import type {
   PendingAction,
   PendingSlot,
 } from "../persistence/conversation-store.js";
+import { normalizeProjectName } from "../projects/project-name.js";
+
+export { normalizeProjectName } from "../projects/project-name.js";
 
 export interface KnownProject {
   projectName: string;
@@ -30,17 +33,6 @@ export type FollowUpIntent = RunIntent | ClarifyIntent | null;
 
 export function cleanPrompt(text: string): string {
   return text.trim().replace(/^\/(build|continue|reply)\s+/i, "").trim();
-}
-
-export function normalizeProjectName(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/^['"]|['"]$/g, "")
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
 }
 
 function normalizeLookup(text: string): string {

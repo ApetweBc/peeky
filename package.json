@@ -7,7 +7,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "tsc --noEmit",
-    "test:unit": "tsx --test src/telegram/*.test.ts src/extensibility/*.test.ts"
+    "test:unit": "tsx --test src/*/*.test.ts"
   },
   "keywords": [],
   "author": "",

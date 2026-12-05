@@ -4,3 +4,8 @@ data
 logs
 .git
 .env
+.env.*
+!.env.example
+sessions.json
+*.sqlite
+*.sqlite-*
