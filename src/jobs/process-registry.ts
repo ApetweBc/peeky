@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { normalizeProjectName } from "../projects/project-name.js";
 
 const activeChildren = new Set<ChildProcess>();
 const activeProjects = new Map<string, ChildProcess>();
@@ -6,15 +7,16 @@ const cancelledChildren = new WeakSet<ChildProcess>();
 const forceKillTimers = new Map<ChildProcess, ReturnType<typeof setTimeout>>();
 
 export function trackActiveChild(projectName: string, child: ChildProcess): () => void {
+  const key = normalizeProjectName(projectName);
   activeChildren.add(child);
-  activeProjects.set(projectName, child);
+  activeProjects.set(key, child);
   return () => {
     if (cancelledChildren.has(child)) terminateChild(child, "SIGKILL");
     const timer = forceKillTimers.get(child);
     if (timer) clearTimeout(timer);
     forceKillTimers.delete(child);
     activeChildren.delete(child);
-    if (activeProjects.get(projectName) === child) activeProjects.delete(projectName);
+    if (activeProjects.get(key) === child) activeProjects.delete(key);
   };
 }
 
@@ -37,7 +39,7 @@ export function terminateChild(child: ChildProcess, signal: NodeJS.Signals): voi
 }
 
 export function stopTrackedProjectJob(projectName: string): boolean {
-  const child = activeProjects.get(projectName);
+  const child = activeProjects.get(normalizeProjectName(projectName));
   if (!child || child.exitCode !== null || child.signalCode !== null) return false;
   cancelledChildren.add(child);
   terminateChild(child, "SIGTERM");

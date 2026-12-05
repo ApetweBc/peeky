@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { database } from "./database.js";
+import { requireProjectName } from "../projects/project-name.js";
 
 export type JobStatus = "queued" | "running" | "completed" | "failed";
 export type PersistedJobMode = "build" | "continue" | "reply";
@@ -67,7 +68,7 @@ export function createJob(input: {
     `)
     .run(
       jobId,
-      input.projectName,
+      requireProjectName(input.projectName),
       input.prompt,
       input.sessionId ?? null,
       input.mode ?? "continue",
@@ -125,17 +126,22 @@ export function listQueuedJobs(): PersistedJob[] {
   return rows.map(mapJob);
 }
 
+export function getJobById(jobId: string): PersistedJob | null {
+  const row = database.prepare("SELECT * FROM jobs WHERE job_id = ?").get(jobId) as JobRow | undefined;
+  return row ? mapJob(row) : null;
+}
+
 export function getLatestJobForProject(projectName: string): PersistedJob | null {
   const row = database
     .prepare("SELECT * FROM jobs WHERE project_name = ? ORDER BY created_at DESC LIMIT 1")
-    .get(projectName) as JobRow | undefined;
+    .get(requireProjectName(projectName)) as JobRow | undefined;
   return row ? mapJob(row) : null;
 }
 
 export function listJobsForProject(projectName: string, limit = 10): PersistedJob[] {
   const rows = database
     .prepare("SELECT * FROM jobs WHERE project_name = ? ORDER BY created_at DESC LIMIT ?")
-    .all(projectName, limit) as unknown as JobRow[];
+    .all(requireProjectName(projectName), limit) as unknown as JobRow[];
   return rows.map(mapJob);
 }
 
@@ -150,6 +156,6 @@ export function markQueuedJobCancelled(jobId: string): number {
 }
 
 export function deleteJobsForProject(projectName: string): number {
-  const result = database.prepare("DELETE FROM jobs WHERE project_name = ?").run(projectName);
+  const result = database.prepare("DELETE FROM jobs WHERE project_name = ?").run(requireProjectName(projectName));
   return Number(result.changes);
 }

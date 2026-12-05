@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
+import path from "node:path";
+import { createGitEnv } from "../runtime/child-env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -12,12 +14,19 @@ export interface GitCommandResult {
 }
 
 async function git(args: string[], cwd: string): Promise<GitCommandResult> {
+  const hooksDir = path.resolve(process.env.PEEKY_DATA_DIR ?? "data", "git-hooks-disabled");
+  await fs.mkdir(hooksDir, { recursive: true, mode: 0o700 });
   try {
-    const { stdout, stderr } = await execFileAsync("git", args, {
-      cwd,
-      maxBuffer: 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    });
+    const { stdout, stderr } = await execFileAsync(
+      "git",
+      ["-c", `core.hooksPath=${hooksDir}`, ...args],
+      {
+        cwd,
+        maxBuffer: 1024 * 1024,
+        timeout: 30_000,
+        env: { ...createGitEnv(), GIT_TERMINAL_PROMPT: "0" },
+      }
+    );
     return { ok: true, stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 };
   } catch (err) {
     const e = err as NodeJS.ErrnoException & {
@@ -34,6 +43,18 @@ async function git(args: string[], cwd: string): Promise<GitCommandResult> {
   }
 }
 
+async function verifyWorkspaceRepository(workspaceDir: string): Promise<void> {
+  const workspace = await fs.realpath(workspaceDir);
+  const topLevel = await git(["rev-parse", "--show-toplevel"], workspaceDir);
+  if (!topLevel.ok || !topLevel.stdout) {
+    throw new Error("Workspace is not a Git repository");
+  }
+  const repository = await fs.realpath(topLevel.stdout);
+  if (repository !== workspace) {
+    throw new Error("Git repository root does not match the project workspace");
+  }
+}
+
 export async function ensureGitRepo(workspaceDir: string): Promise<void> {
   await fs.mkdir(workspaceDir, { recursive: true });
   const inside = await git(["rev-parse", "--is-inside-work-tree"], workspaceDir);
@@ -41,6 +62,7 @@ export async function ensureGitRepo(workspaceDir: string): Promise<void> {
     const init = await git(["init"], workspaceDir);
     if (!init.ok) throw new Error(init.stderr || "Failed to initialize git repository");
   }
+  await verifyWorkspaceRepository(workspaceDir);
   const name = await git(["config", "user.name"], workspaceDir);
   if (!name.ok || !name.stdout) await git(["config", "user.name", "Peeky"], workspaceDir);
   const email = await git(["config", "user.email"], workspaceDir);
@@ -67,7 +89,7 @@ export async function createJobBranch(
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const branch = `peeky/${mode}/${safeProject}/${stamp}`.slice(0, 120);
   if (!(await hasHeadCommit(workspaceDir))) {
-    await git(["add", "-A"], workspaceDir);
+    await git(["add", "-A", "--", "."], workspaceDir);
     const commit = await git(
       ["commit", "--allow-empty", "-m", `chore: initialize ${safeProject}`],
       workspaceDir
@@ -100,7 +122,7 @@ export async function commitAllChanges(
   message: string
 ): Promise<GitCommandResult & { committed: boolean }> {
   await ensureGitRepo(workspaceDir);
-  const add = await git(["add", "-A"], workspaceDir);
+  const add = await git(["add", "-A", "--", "."], workspaceDir);
   if (!add.ok) return { ...add, committed: false };
   const status = await git(["status", "--porcelain"], workspaceDir);
   if (!status.stdout) {
@@ -111,9 +133,23 @@ export async function commitAllChanges(
 }
 
 export async function rollbackChanges(workspaceDir: string): Promise<GitCommandResult> {
-  await ensureGitRepo(workspaceDir);
-  await git(["reset", "--hard", "HEAD"], workspaceDir);
-  const clean = await git(["clean", "-fd"], workspaceDir);
+  try {
+    await verifyWorkspaceRepository(workspaceDir);
+  } catch (err) {
+    return {
+      ok: false,
+      stdout: "",
+      stderr: err instanceof Error ? err.message : String(err),
+      exitCode: 1,
+    };
+  }
+  const head = await git(["rev-parse", "--verify", "HEAD"], workspaceDir);
+  if (!head.ok) {
+    return { ok: false, stdout: "", stderr: "Repository has no HEAD commit to roll back to", exitCode: 1 };
+  }
+  const reset = await git(["reset", "--hard", "HEAD"], workspaceDir);
+  if (!reset.ok) return reset;
+  const clean = await git(["clean", "-fd", "--", "."], workspaceDir);
   if (!clean.ok) return clean;
   const status = await git(["status", "--short"], workspaceDir);
   return {
@@ -139,7 +175,8 @@ export async function createPullRequest(
     const { stdout, stderr } = await execFileAsync("gh", args, {
       cwd: workspaceDir,
       maxBuffer: 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      timeout: 30_000,
+      env: { ...createGitEnv(true), GIT_TERMINAL_PROMPT: "0" },
     });
     return { ok: true, stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 };
   } catch (err) {

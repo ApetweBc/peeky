@@ -46,8 +46,11 @@ test("migrates jobs and persists scaffold execution fields", async () => {
     const queued = jobs.getLatestJobForProject("web-app");
     assert.equal(queued?.mode, "build");
     assert.equal(queued?.template, "nextjs");
+    assert.equal(jobs.getJobById("next-build")?.projectName, "web-app");
   } finally {
     closeDatabase();
+    assert.equal((await fs.stat(directory)).mode & 0o777, 0o700);
+    assert.equal((await fs.stat(databasePath)).mode & 0o777, 0o600);
     await fs.rm(directory, { recursive: true, force: true });
   }
 });

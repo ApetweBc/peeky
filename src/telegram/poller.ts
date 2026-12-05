@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 
 import {
   deleteProjectSession,
@@ -17,6 +18,7 @@ import { listScaffoldIds, resolveProjectTemplate } from "../templates/scaffolds.
 import { loadCustomCommands } from "../extensibility/custom-commands.js";
 import {
   deleteJobsForProject,
+  getJobById,
   getLatestJobForProject,
   listJobsForProject,
   markQueuedJobCancelled,
@@ -29,8 +31,17 @@ import {
   updateConversation,
 } from "../persistence/conversation-store.js";
 
-import { cancelQueuedJob, enqueueOpenCodeJob, getQueuedJobStatus } from "../jobs/queue.js";
+import {
+  beginProjectDeletion,
+  cancelQueuedJob,
+  endProjectDeletion,
+  enqueueOpenCodeJob,
+  getQueuedJobStatus,
+} from "../jobs/queue.js";
 import { stopProjectJob } from "../jobs/runner.js";
+import { readLogTail } from "../jobs/log-tail.js";
+import { redactSecrets } from "../runtime/redact.js";
+import { fetchTextWithLimit } from "../runtime/fetch.js";
 import {
   commitAllChanges,
   createPullRequest,
@@ -40,6 +51,7 @@ import {
 import { parseChatCommand, type ParsedChatCommand } from "./command-parser.js";
 import {
   clarificationForSlot,
+  normalizeProjectName,
   resolveFollowUp,
   type KnownProject,
 } from "./conversation-flow.js";
@@ -61,6 +73,7 @@ interface TelegramUpdate {
   callback_query?: {
     id: string;
     data?: string;
+    from?: { id: number };
     message?: { chat: { id: number }; text?: string };
   };
 }
@@ -89,6 +102,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
   let offset = 0;
   const lastJobs = new Map<string, { projectName: string; prompt: string; sessionId?: string }>();
   const lastMessageAt = new Map<string, number>();
+  const retriedJobs = new Set<string>();
   const maxMessageLength = Number(process.env.TELEGRAM_MAX_MESSAGE_LENGTH ?? 12_000);
   const minMessageIntervalMs = Number(process.env.TELEGRAM_MIN_MESSAGE_INTERVAL_MS ?? 750);
 
@@ -97,17 +111,22 @@ export function startTelegramPoller(signal: AbortSignal): void {
     text: string,
     replyMarkup?: object
   ): Promise<number | undefined> => {
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-      }),
-    });
+    const response = await fetchTextWithLimit(
+      `https://api.telegram.org/bot${token}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        }),
+      },
+      10_000,
+      64 * 1024
+    );
     if (!response.ok) return undefined;
-    const data = (await response.json()) as { result?: { message_id?: number } };
+    const data = JSON.parse(response.text) as { result?: { message_id?: number } };
     return data.result?.message_id;
   };
 
@@ -133,14 +152,95 @@ export function startTelegramPoller(signal: AbortSignal): void {
     });
   };
 
-  const safeProjectKey = (projectName: string): string =>
-    projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const safeProjectKey = (projectName: string): string => normalizeProjectName(projectName);
+
+  const handleJobCallback = async (chatId: number, data: string): Promise<void> => {
+    const [action, jobId] = data.split(":", 2);
+    const job = jobId ? getJobById(jobId) : null;
+    if (!job || (action !== "cancel" && action !== "retry")) {
+      await reply(chatId, "This job button is no longer valid.");
+      return;
+    }
+
+    if (action === "cancel") {
+      if (job.status === "running" && stopProjectJob(job.projectName)) {
+        await reply(chatId, `🛑 Cancelling ${job.projectName}...`);
+      } else if (job.status === "queued") {
+        cancelQueuedJob(job.jobId);
+        markQueuedJobCancelled(job.jobId);
+        await reply(chatId, `🛑 Cancelled queued job for ${job.projectName}.`);
+      } else {
+        await reply(chatId, `Job ${job.jobId} is no longer active.`);
+      }
+      return;
+    }
+
+    if (job.status !== "failed") {
+      await reply(chatId, "Only a failed job can be retried.");
+      return;
+    }
+    if (Date.now() - Date.parse(job.updatedAt) > 30 * 60 * 1000) {
+      await reply(chatId, "This retry button has expired.");
+      return;
+    }
+    if (retriedJobs.has(job.jobId)) {
+      await reply(chatId, "This job has already been retried.");
+      return;
+    }
+
+    retriedJobs.add(job.jobId);
+    if (retriedJobs.size > 1000) retriedJobs.clear();
+    try {
+      const model = await getProjectModel(job.projectName);
+      const { jobId: retryJobId, promise } = enqueueOpenCodeJob({
+        projectName: job.projectName,
+        prompt: job.prompt,
+        mode: job.mode,
+        ...(job.sessionId ? { sessionId: job.sessionId } : {}),
+        ...(job.template ? { template: job.template } : {}),
+        ...(model ? { model } : {}),
+      });
+      await reply(chatId, `Retrying ${job.projectName}...`, {
+        inline_keyboard: [[{ text: "Cancel", callback_data: `cancel:${retryJobId}` }]],
+      });
+      void promise
+        .then(async (result) => {
+          if (result.summary.sessionId && job.mode !== "reply") {
+            await saveProjectSession({
+              projectName: job.projectName,
+              sessionId: result.summary.sessionId,
+              workspaceDir: result.workspaceDir,
+              model,
+              template: job.template,
+            });
+          }
+          await sendJobNotification({
+            projectName: job.projectName,
+            workspaceDir: result.workspaceDir,
+            gitBranch: result.gitBranch,
+            status: result.exitCode === 0 && result.summary.errors.length === 0 ? "completed" : "failed",
+            exitCode: result.exitCode,
+            sessionId: result.summary.sessionId,
+            toolsUsed: result.summary.toolsUsed,
+            finalText: result.summary.finalText,
+            errors: result.summary.errors,
+          });
+        })
+        .catch(async (err) => {
+          await reply(chatId, `❌ Retry failed: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
+        });
+    } catch (err) {
+      retriedJobs.delete(job.jobId);
+      await reply(chatId, `Unable to retry: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   const editReply = async (chatId: number, messageId: number, text: string) => {
     await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chatId, message_id: messageId, text }),
+      signal: AbortSignal.timeout(10_000),
     }).catch(() => undefined);
   };
 
@@ -151,6 +251,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ chat_id: chatId, action: "typing" }),
+          signal: AbortSignal.timeout(10_000),
         });
 
         if (!response.ok) {
@@ -170,17 +271,19 @@ export function startTelegramPoller(signal: AbortSignal): void {
   const dropPendingUpdates = async (): Promise<void> => {
     let drainOffset = 0;
     let discarded = 0;
+    let batches = 0;
 
-    while (!signal.aborted) {
+    while (!signal.aborted && batches < 100) {
+      batches++;
       const url =
         `https://api.telegram.org/bot${token}/getUpdates` +
         `?timeout=0&limit=100&offset=${drainOffset}`;
-      const res = await fetch(url, { signal });
+      const res = await fetchTextWithLimit(url, { method: "GET", signal }, 10_000, 2 * 1024 * 1024);
       if (!res.ok) {
         throw new Error(`Telegram startup drain failed (${res.status})`);
       }
 
-      const data = (await res.json()) as { result?: TelegramUpdate[] };
+      const data = JSON.parse(res.text) as { result?: TelegramUpdate[] };
       const updates = data.result ?? [];
       if (updates.length === 0) break;
 
@@ -210,9 +313,9 @@ export function startTelegramPoller(signal: AbortSignal): void {
     while (!signal.aborted) {
       try {
         const url = `https://api.telegram.org/bot${token}/getUpdates?timeout=25&offset=${offset}`;
-        const res = await fetch(url, { signal });
+        const res = await fetchTextWithLimit(url, { method: "GET", signal }, 35_000, 2 * 1024 * 1024);
         if (res.ok) {
-          const data = (await res.json()) as { result?: TelegramUpdate[] };
+          const data = JSON.parse(res.text) as { result?: TelegramUpdate[] };
           for (const update of data.result ?? []) {
             if (signal.aborted) break;
             offset = update.update_id + 1;
@@ -222,17 +325,16 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ callback_query_id: callback.id }),
+                signal: AbortSignal.timeout(10_000),
               });
             }
             const msg = update.message ?? callback?.message;
-            const messageText = update.message?.text ??
-              (callback?.data === "cancel" ? "/cancel" : callback?.data === "retry" ? "/retry" : undefined);
-            if (!msg || !messageText) continue;
-            // Telegram `msg.date` is Unix time in seconds; ignore messages older than 120s
+            const messageText = update.message?.text;
+            if (!msg || (!messageText && !callback?.data)) continue;
             const maxAgeSeconds = Number(process.env.TELEGRAM_MAX_MESSAGE_AGE_SEC ?? 120);
             const messageDate = update.message?.date;
             if (messageDate && Math.floor(Date.now() / 1000) - messageDate > maxAgeSeconds) {
-              console.log(`Skipped stale Telegram message (${messageText.slice(0, 40)}...)`);
+              console.log(`Skipped stale Telegram message (${(messageText ?? "callback").slice(0, 40)}...)`);
               continue;
             }
 
@@ -241,6 +343,17 @@ export function startTelegramPoller(signal: AbortSignal): void {
               console.warn(`Ignored message from unauthorized chat ID: ${senderChatId}`);
               continue;
             }
+            const allowedUserId = process.env.TELEGRAM_ALLOWED_USER_ID;
+            const senderUserId = update.message?.from?.id ?? callback?.from?.id;
+            if (allowedUserId && String(senderUserId ?? "") !== allowedUserId) {
+              console.warn("Ignored callback or message from unauthorized Telegram user");
+              continue;
+            }
+            if (callback?.data) {
+              await handleJobCallback(msg.chat.id, callback.data);
+              continue;
+            }
+            if (!messageText) continue;
 
             if (messageText.length > maxMessageLength) {
               await reply(msg.chat.id, `Message is too long. Maximum length is ${maxMessageLength} characters.`);
@@ -323,9 +436,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                 let logTail = "No log file.";
                 if (logPath) {
                   try {
-                    const raw = await fs.readFile(logPath, "utf8");
-                    const lines = raw.trim().split("\n");
-                    logTail = lines.slice(-20).join("\n").slice(-3500) || "(empty log)";
+                    logTail = redactSecrets((await readLogTail(logPath)) || "(empty log)");
                   } catch {
                     logTail = "Log file not found.";
                   }
@@ -441,7 +552,17 @@ export function startTelegramPoller(signal: AbortSignal): void {
                   continue;
                 }
                 const session = await getProjectSession(projectName);
-                const workspaceDir = session?.workspaceDir ?? getProjectWorkspacePath(projectName);
+                const workspaceDir = getProjectWorkspacePath(projectName);
+                if (session && path.resolve(session.workspaceDir) !== path.resolve(workspaceDir)) {
+                  await reply(msg.chat.id, `Saved workspace for "${projectName}" is invalid. Git operations were blocked.`);
+                  stopTypingIndicator();
+                  continue;
+                }
+                if (parsed.type === "rollback" && !session) {
+                  await reply(msg.chat.id, `No saved Peeky session found for "${projectName}". Rollback was blocked.`);
+                  stopTypingIndicator();
+                  continue;
+                }
                 try {
                   await fs.access(workspaceDir);
                 } catch {
@@ -506,53 +627,51 @@ export function startTelegramPoller(signal: AbortSignal): void {
 
               if (parsed?.type === "delete-confirm") {
                 const session = await getProjectSession(parsed.projectName);
-                const projectName = session?.projectName ?? parsed.projectName;
-                const activeJob = getQueuedJobStatus().find(
-                  (job) =>
-                    job.projectName === safeProjectKey(projectName) ||
-                    job.projectName === safeProjectKey(parsed.projectName)
-                );
-                if (activeJob) {
+                const projectName = session?.projectName ?? normalizeProjectName(parsed.projectName);
+                if (!beginProjectDeletion(projectName)) {
                   await reply(
                     msg.chat.id,
-                    `Cannot delete "${projectName}" while it has an active or queued job. Wait for it to finish or cancel it first.`
+                    `Cannot delete "${projectName}" while it has an active, queued, or deleting job.`
                   );
                   stopTypingIndicator();
                   continue;
                 }
-
-                const workspaceDir = getProjectWorkspacePath(projectName);
-                let workspaceExists = false;
                 try {
-                  await fs.access(workspaceDir);
-                  workspaceExists = true;
-                } catch {
-                  workspaceExists = false;
-                }
-                if (!session && !workspaceExists) {
-                  await reply(msg.chat.id, `No project named "${projectName}" was found.`);
-                  stopTypingIndicator();
-                  continue;
-                }
-
-                const deletedWorkspace = await deleteProjectWorkspace(projectName, session?.workspaceDir);
-                const deletedSession = await deleteProjectSession(projectName);
-                const deletedJobs = deleteJobsForProject(projectName);
-                const deletedConversations = deleteProjectConversationData(projectName);
-                const projectKey = safeProjectKey(projectName);
-                for (const [chatId, job] of lastJobs) {
-                  if (safeProjectKey(job.projectName) === projectKey) {
-                    lastJobs.delete(chatId);
+                  const workspaceDir = getProjectWorkspacePath(projectName);
+                  let workspaceExists = false;
+                  try {
+                    await fs.lstat(workspaceDir);
+                    workspaceExists = true;
+                  } catch {
+                    workspaceExists = false;
                   }
+                  if (!session && !workspaceExists) {
+                    await reply(msg.chat.id, `No project named "${projectName}" was found.`);
+                    stopTypingIndicator();
+                    continue;
+                  }
+
+                  const deletedWorkspace = await deleteProjectWorkspace(projectName, session?.workspaceDir);
+                  const deletedSession = await deleteProjectSession(projectName);
+                  const deletedJobs = deleteJobsForProject(projectName);
+                  const deletedConversations = deleteProjectConversationData(projectName);
+                  const projectKey = safeProjectKey(projectName);
+                  for (const [chatId, job] of lastJobs) {
+                    if (safeProjectKey(job.projectName) === projectKey) {
+                      lastJobs.delete(chatId);
+                    }
+                  }
+                  await reply(
+                    msg.chat.id,
+                    `Deleted "${projectName}" and moved data to trash:\n` +
+                      `- Workspace: ${deletedWorkspace.removed ? `moved to ${deletedWorkspace.trashedTo}` : "not present"}\n` +
+                      `- Session: ${deletedSession ? "removed" : "not present"}\n` +
+                      `- Job history: ${deletedJobs} record(s)\n` +
+                      `- Conversation history: ${deletedConversations} chat(s)`
+                  );
+                } finally {
+                  endProjectDeletion(projectName);
                 }
-                await reply(
-                  msg.chat.id,
-                  `Deleted "${projectName}" and moved data to trash:\n` +
-                    `- Workspace: ${deletedWorkspace.removed ? `moved to ${deletedWorkspace.trashedTo}` : "not present"}\n` +
-                    `- Session: ${deletedSession ? "removed" : "not present"}\n` +
-                    `- Job history: ${deletedJobs} record(s)\n` +
-                    `- Conversation history: ${deletedConversations} chat(s)`
-                );
                 stopTypingIndicator();
                 continue;
               }
@@ -836,7 +955,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                const model = await getProjectModel(resolvedCommand.projectName);
                const template = await getProjectTemplate(resolvedCommand.projectName);
                const prompt = applyTemplate(template, resolvedCommand.prompt);
-               const { position, promise } = enqueueOpenCodeJob({
+               const { jobId, position, promise } = enqueueOpenCodeJob({
                  projectName: resolvedCommand.projectName,
                  prompt,
                  mode: resolvedCommand.mode,
@@ -858,7 +977,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                   : `🚀 ${resolvedCommand.mode === "continue" ? "Continuing" : "Starting"} ${resolvedCommand.projectName} on your Mac...`;
 
               progressMessageId = await reply(msg.chat.id, statusPrefix, {
-                inline_keyboard: [[{ text: "Cancel", callback_data: "cancel" }]],
+                inline_keyboard: [[{ text: "Cancel", callback_data: `cancel:${jobId}` }]],
               });
 
               promise
@@ -913,11 +1032,11 @@ export function startTelegramPoller(signal: AbortSignal): void {
                   }
                 })
                 .catch(async (err) => {
-                  console.error("Job failed:", err);
+                  console.error(`Job failed for ${resolvedCommand.projectName}`);
                   await reply(
                     msg.chat.id,
-                    `❌ Job failed: ${err instanceof Error ? err.message : String(err)}`,
-                    { inline_keyboard: [[{ text: "Retry", callback_data: "retry" }]] }
+                    `❌ Job failed: ${redactSecrets(err instanceof Error ? err.message : String(err))}`,
+                    { inline_keyboard: [[{ text: "Retry", callback_data: `retry:${jobId}` }]] }
                   );
                 })
                 .finally(() => {

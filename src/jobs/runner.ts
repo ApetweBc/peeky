@@ -11,8 +11,12 @@ import { materializeProjectTemplate } from "../templates/scaffolds.js";
 import {
   stopTrackedJobs,
   stopTrackedProjectJob,
+  terminateChild,
   trackActiveChild,
 } from "./process-registry.js";
+import { createChildEnv, createOpenCodeEnv } from "../runtime/child-env.js";
+import { requireProjectName } from "../projects/project-name.js";
+import { ensureProjectWorkspace, writeManagedFileAtomic } from "../projects/workspace.js";
 
 export interface RunJobInput {
   projectName: string;
@@ -42,19 +46,19 @@ export interface ParsedRunSummary {
   errors: string[];
 }
 
+function maxJobOutputBytes(): number {
+  const configured = Number(process.env.PEEKY_MAX_JOB_OUTPUT_BYTES ?? 1_000_000);
+  return Number.isInteger(configured) && configured >= 1024 ? configured : 1_000_000;
+}
+
 export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> {
-  const safeProject = input.projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
-  const baseDir =
-    input.baseDir ??
-    path.resolve(
-      process.env.PEEKY_PROJECTS_DIR ?? path.join(process.env.HOME ?? "", "projects")
-    );
-  const workspaceDir = path.join(baseDir, safeProject);
+  input = { ...input, projectName: requireProjectName(input.projectName) };
+  const safeProject = input.projectName;
+  const workspaceDir = await ensureProjectWorkspace(input.projectName, input.baseDir);
   const templatePath = path.resolve("opencode.json");
   const logPath = path.join(workspaceDir, "opencode-run.jsonl");
   const timeoutMs = input.timeoutMs ?? 15 * 60 * 1000;
 
-  await fs.mkdir(workspaceDir, { recursive: true });
   if (input.template && (input.mode ?? "continue") === "build") {
     await materializeProjectTemplate(
       input.template,
@@ -63,7 +67,8 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
       input.projectName
     );
   }
-  await fs.copyFile(templatePath, path.join(workspaceDir, "opencode.json"));
+  const openCodeConfig = await fs.readFile(templatePath, "utf8");
+  await writeManagedFileAtomic(path.join(workspaceDir, "opencode.json"), openCodeConfig);
 
   let gitBranch: string | null = null;
   try {
@@ -77,12 +82,13 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
     process.env.PEEKY_OPENCODE_STATE_DIR ??
       path.join(path.resolve(process.env.PEEKY_DATA_DIR ?? "data"), "opencode-state")
   );
-  await fs.mkdir(stateDir, { recursive: true });
+  await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
 
   // Open VS Code to the target project folder without blocking the run
   const codeProcess = spawn("code", [workspaceDir], {
     detached: true,
     stdio: "ignore",
+    env: createChildEnv(),
   });
   codeProcess.on("error", (err) => {
     console.error("Unable to open VS Code:", err);
@@ -97,7 +103,7 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
   if (input.sessionId) {
     args.push("--session", input.sessionId);
   }
-  args.push(input.prompt);
+  args.push("--", input.prompt);
 
   return new Promise((resolve, reject) => {
     const child = spawn("opencode", args, {
@@ -106,37 +112,56 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       env: {
-        ...process.env,
+        ...createOpenCodeEnv(),
         PWD: workspaceDir,
         XDG_STATE_HOME: stateDir,
       },
-      signal: AbortSignal.timeout(timeoutMs),
     });
     const untrack = trackActiveChild(input.projectName, child);
     const caffeinate = child.pid ? startSleepProtection(child.pid) : null;
+    let timedOut = false;
+    let outputLimitExceeded = false;
+    let forceTimer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      terminateChild(child, "SIGTERM");
+      forceTimer = setTimeout(() => terminateChild(child, "SIGKILL"), 2000);
+    }, timeoutMs);
 
     const cleanup = () => {
+      clearTimeout(timeoutTimer);
+      if (forceTimer) clearTimeout(forceTimer);
       untrack();
       stopSleepProtection(caffeinate);
     };
 
     let rawOutput = "";
+    let outputBytes = 0;
     let settled = false;
 
     const writeLog = async () => {
-      await fs.writeFile(logPath, rawOutput, "utf8");
+      await writeManagedFileAtomic(logPath, rawOutput);
     };
 
-    child.stdout.on("data", (chunk) => {
-      const text = chunk.toString();
-      rawOutput += text;
-      reportProgress(text, input.onProgress);
-    });
-    child.stderr.on("data", (chunk) => {
-      const text = chunk.toString();
-      rawOutput += text;
-      reportProgress(text, input.onProgress);
-    });
+    const appendOutput = (chunk: Buffer) => {
+      if (outputLimitExceeded) return;
+      const remaining = Math.max(0, maxJobOutputBytes() - outputBytes);
+      const accepted = Math.min(remaining, chunk.length);
+      if (accepted > 0) {
+        const text = chunk.subarray(0, accepted).toString();
+        rawOutput += text;
+        outputBytes += accepted;
+        reportProgress(text, input.onProgress);
+      }
+      if (accepted < chunk.length) {
+        outputLimitExceeded = true;
+        rawOutput += "\n[Job output limit reached; process terminated]\n";
+        terminateChild(child, "SIGKILL");
+      }
+    };
+
+    child.stdout.on("data", appendOutput);
+    child.stderr.on("data", appendOutput);
 
     child.on("error", async (err) => {
       if (settled) return;
@@ -153,16 +178,22 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
     child.on("close", async (code) => {
       if (settled) return;
       settled = true;
+      if (timedOut) terminateChild(child, "SIGKILL");
       cleanup();
       try {
         await writeLog();
+        const summary = parseOpenCodeJsonl(rawOutput);
+        if (timedOut) summary.errors.push(`Job timed out after ${timeoutMs}ms`);
+        if (outputLimitExceeded) {
+          summary.errors.push(`Job output exceeded ${maxJobOutputBytes()} bytes`);
+        }
         resolve({
           workspaceDir,
           exitCode: code,
           logPath,
           rawOutput,
           gitBranch,
-          summary: parseOpenCodeJsonl(rawOutput),
+          summary,
         });
       } catch (err) {
         reject(err);

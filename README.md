@@ -36,28 +36,26 @@ npm install
 
 ## Configuration
 
-Create a `.env` file in the repository root. Do not commit this file.
+Copy the sanitized template and set real values locally. Do not commit `.env`.
 
-```env
-PORT=3030
-BRIDGE_TOKEN=replace-with-a-local-bridge-token
-
-TELEGRAM_BOT_TOKEN=replace-with-your-bot-token
-TELEGRAM_CHAT_ID=replace-with-your-authorized-chat-id
-
-# Required for natural-language routing. Optional when using slash commands.
-LLM_ROUTER_API_KEY=replace-with-an-api-key
-LLM_ROUTER_BASE_URL=https://api.openai.com/v1
-LLM_ROUTER_MODEL=gpt-4.1-mini
-LLM_ROUTER_FALLBACK_MODEL=gpt-4o-mini
-
-# Optional outbound webhook notifications.
-NOTIFY_WEBHOOK_URL=
-NOTIFY_WEBHOOK_TOKEN=
+```bash
+cp .env.example .env
+chmod 600 .env
 ```
 
-`TELEGRAM_CHAT_ID` restricts the bot to one chat. Messages from other chats
-are ignored.
+See `.env.example` for the full list. Minimum setup:
+
+```env
+BRIDGE_TOKEN=replace-with-a-local-bridge-token
+TELEGRAM_BOT_TOKEN=replace-with-your-bot-token
+TELEGRAM_CHAT_ID=replace-with-your-authorized-chat-id
+# Optional but recommended:
+TELEGRAM_ALLOWED_USER_ID=replace-with-your-user-id
+```
+
+`TELEGRAM_CHAT_ID` restricts the bot to one chat. `TELEGRAM_ALLOWED_USER_ID`
+adds a second check for the specific Telegram user. The HTTP bridge binds to
+`127.0.0.1` by default and requires `Authorization: Bearer $BRIDGE_TOKEN`.
 
 The intent router is optional. Without `LLM_ROUTER_API_KEY`, use the explicit
 slash commands described below. A ChatGPT Plus subscription does not normally
@@ -327,6 +325,16 @@ Uninstall the service without deleting application data:
 ```bash
 ./scripts/install-launchd.sh uninstall
 ```
+
+## Security Notes
+
+Peeky is intended for trusted local use on projects you control.
+
+- OpenCode can execute code in the target project. There is no OS sandbox; run Peeky as a normal unprivileged user and do not point it at untrusted repositories.
+- The bridge secrets and Telegram/router webhook secrets are not passed to OpenCode or scaffold commands. Provider credentials needed by OpenCode are passed to OpenCode only; treat prompts as code-execution-capable.
+- Keep `.env`, `data/`, `sessions.json`, and job logs private. They may contain local paths or sensitive context. If a secret was ever committed or shared, rotate it.
+- Use the official `opencode` binary from a trusted source. Peeky refuses unsafe project paths/symlinks and canonicalizes project names/workspaces.
+- Remote router/webhook URLs must use HTTPS outside localhost. The HTTP bridge has a 64 KB JSON body limit and enforces queue/concurrency limits.
 
 ## Runtime Data
 

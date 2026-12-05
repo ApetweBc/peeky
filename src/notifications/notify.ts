@@ -1,3 +1,7 @@
+import { fetchTextWithLimit } from "../runtime/fetch.js";
+import { redactSecrets } from "../runtime/redact.js";
+import { requireSecureRemoteUrl } from "../runtime/url.js";
+
 export type JobStatus = "completed" | "failed";
 
 export interface JobNotificationPayload {
@@ -34,11 +38,11 @@ export function formatJobNotification(payload: JobNotificationPayload): string {
   ];
 
   if (payload.finalText) {
-    lines.push("", "Summary:", truncate(payload.finalText, 700));
+    lines.push("", "Summary:", truncate(redactSecrets(payload.finalText), 700));
   }
 
   if ((payload.errors?.length ?? 0) > 0) {
-    lines.push("", "Errors:", truncate(payload.errors?.join("\n") ?? "", 500));
+    lines.push("", "Errors:", truncate(redactSecrets(payload.errors?.join("\n") ?? ""), 500));
   }
 
   return lines.join("\n");
@@ -54,24 +58,24 @@ export async function sendJobNotification(
   const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
   const telegramChatId = process.env.TELEGRAM_CHAT_ID;
 
-  console.log(
-    "\n--- Outbound Notification ---\n" + message + "\n----------------------------\n"
-  );
-
   if (telegramToken && telegramChatId) {
     const tgUrl = `https://api.telegram.org/bot${telegramToken}/sendMessage`;
-    const tgResponse = await fetch(tgUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: telegramChatId,
-        text: message,
-      }),
-    });
+    const tgResponse = await fetchTextWithLimit(
+      tgUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: telegramChatId,
+          text: message,
+        }),
+      },
+      10_000,
+      64 * 1024
+    );
 
     if (!tgResponse.ok) {
-      const body = await tgResponse.text().catch(() => "");
-      throw new Error(`Telegram sendMessage failed (${tgResponse.status}): ${body}`);
+      throw new Error(`Telegram sendMessage failed (${tgResponse.status}): ${tgResponse.text.slice(0, 500)}`);
     }
   }
 
@@ -79,6 +83,7 @@ export async function sendJobNotification(
     return;
   }
 
+  const url = requireSecureRemoteUrl(webhookUrl, "NOTIFY_WEBHOOK_URL").toString();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -86,19 +91,23 @@ export async function sendJobNotification(
     headers["Authorization"] = `Bearer ${notifyToken}`;
   }
 
-  const response = await fetch(webhookUrl, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      text: message,
-      projectName: payload.projectName,
-      sessionId: payload.sessionId,
-      status: payload.status,
-    }),
-  });
+  const response = await fetchTextWithLimit(
+    url,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        text: message,
+        projectName: payload.projectName,
+        sessionId: payload.sessionId,
+        status: payload.status,
+      }),
+    },
+    10_000,
+    64 * 1024
+  );
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    throw new Error(`Notification webhook failed (${response.status}): ${body}`);
+    throw new Error(`Notification webhook failed (${response.status}): ${response.text.slice(0, 500)}`);
   }
 }

@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { requireSecureRemoteUrl } from "../runtime/url.js";
 
 export type PeekyEvent = {
   type: string;
@@ -21,9 +22,9 @@ export async function emitPeekyEvent(
   if (!webhookUrl) return;
   let url: URL;
   try {
-    url = new URL(webhookUrl);
-  } catch {
-    console.warn("Peeky event webhook invalid URL");
+    url = requireSecureRemoteUrl(webhookUrl, "PEEKY_EVENT_WEBHOOK_URL");
+  } catch (err) {
+    console.warn("Peeky event webhook invalid URL:", err instanceof Error ? err.message : String(err));
     return;
   }
 

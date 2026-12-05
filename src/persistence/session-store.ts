@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { database } from "./database.js";
+import { requireProjectName } from "../projects/project-name.js";
 
 export interface ProjectSessionRecord {
   projectName: string;
@@ -58,10 +59,11 @@ export async function migrateLegacySessions(): Promise<number> {
       VALUES (?, ?, ?, ?)
     `);
     for (const record of records) {
+      const projectName = requireProjectName(record.projectName);
       insert.run(
-        record.projectName,
+        projectName,
         record.sessionId,
-        record.workspaceDir,
+        getProjectWorkspacePath(projectName),
         record.updatedAt
       );
     }
@@ -78,6 +80,7 @@ export async function migrateLegacySessions(): Promise<number> {
 export async function saveProjectSession(
   record: Omit<ProjectSessionRecord, "updatedAt">
 ): Promise<void> {
+  const projectName = requireProjectName(record.projectName);
   database
     .prepare(`
       INSERT INTO sessions (project_name, session_id, workspace_dir, model, template, updated_at)
@@ -90,9 +93,9 @@ export async function saveProjectSession(
         updated_at = excluded.updated_at
     `)
     .run(
-      record.projectName,
+      projectName,
       record.sessionId,
-      record.workspaceDir,
+      getProjectWorkspacePath(projectName),
       record.model ?? null,
       record.template ?? null,
       new Date().toISOString()
@@ -103,6 +106,7 @@ export async function setProjectModel(
   projectName: string,
   model: string | null
 ): Promise<void> {
+  const canonicalName = requireProjectName(projectName);
   database
     .prepare(`
       INSERT INTO sessions (project_name, session_id, workspace_dir, model, template, updated_at)
@@ -111,13 +115,14 @@ export async function setProjectModel(
         model = excluded.model,
         updated_at = excluded.updated_at
     `)
-    .run(projectName, getProjectWorkspacePath(projectName), model, new Date().toISOString());
+    .run(canonicalName, getProjectWorkspacePath(canonicalName), model, new Date().toISOString());
 }
 
 export async function setProjectTemplate(
   projectName: string,
   template: string | null
 ): Promise<void> {
+  const canonicalName = requireProjectName(projectName);
   database
     .prepare(`
       INSERT INTO sessions (project_name, session_id, workspace_dir, model, template, updated_at)
@@ -126,7 +131,7 @@ export async function setProjectTemplate(
         template = excluded.template,
         updated_at = excluded.updated_at
     `)
-    .run(projectName, getProjectWorkspacePath(projectName), template, new Date().toISOString());
+    .run(canonicalName, getProjectWorkspacePath(canonicalName), template, new Date().toISOString());
 }
 
 export async function getProjectModel(projectName: string): Promise<string | null> {
@@ -142,9 +147,10 @@ export async function getProjectTemplate(projectName: string): Promise<string | 
 export async function getProjectSession(
   projectName: string
 ): Promise<ProjectSessionRecord | null> {
+  const canonicalName = requireProjectName(projectName);
   const row = database
     .prepare("SELECT * FROM sessions WHERE project_name = ?")
-    .get(projectName) as SessionRow | undefined;
+    .get(canonicalName) as SessionRow | undefined;
   return row ? mapSession(row) : null;
 }
 
@@ -160,12 +166,12 @@ export async function deleteProjectSession(
 ): Promise<ProjectSessionRecord | null> {
   const existing = await getProjectSession(projectName);
   if (!existing) return null;
-  database.prepare("DELETE FROM sessions WHERE project_name = ?").run(projectName);
+  database.prepare("DELETE FROM sessions WHERE project_name = ?").run(existing.projectName);
   return existing;
 }
 
 export function getProjectWorkspacePath(projectName: string): string {
-  const safeProject = projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const safeProject = requireProjectName(projectName);
   const baseDir = path.resolve(
     process.env.PEEKY_PROJECTS_DIR ?? path.join(process.env.HOME ?? "", "projects")
   );
@@ -183,7 +189,8 @@ export async function deleteProjectWorkspace(
   projectName: string,
   recordedWorkspaceDir?: string
 ): Promise<{ removed: boolean; trashedTo: string | null }> {
-  const workspaceDir = getProjectWorkspacePath(projectName);
+  const canonicalName = requireProjectName(projectName);
+  const workspaceDir = getProjectWorkspacePath(canonicalName);
   if (
     recordedWorkspaceDir &&
     path.resolve(recordedWorkspaceDir) !== path.resolve(workspaceDir)
@@ -191,7 +198,10 @@ export async function deleteProjectWorkspace(
     throw new Error("Refusing to delete: recorded workspace path is outside the project directory");
   }
   try {
-    await fs.access(workspaceDir);
+    const stat = await fs.lstat(workspaceDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error("Refusing to delete a symbolic-link workspace");
+    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       return { removed: false, trashedTo: null };
@@ -200,9 +210,9 @@ export async function deleteProjectWorkspace(
   }
 
   const trashDir = getTrashDir();
-  await fs.mkdir(trashDir, { recursive: true });
+  await fs.mkdir(trashDir, { recursive: true, mode: 0o700 });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const safeProject = projectName.replace(/[^a-zA-Z0-9-_]/g, "-");
+  const safeProject = canonicalName;
   const trashedTo = path.join(trashDir, `${safeProject}-${stamp}`);
   await fs.rename(workspaceDir, trashedTo);
   return { removed: true, trashedTo };

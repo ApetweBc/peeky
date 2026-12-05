@@ -4,7 +4,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 COPY package*.json ./
 RUN npm ci
 COPY . .
-RUN npm run build
+RUN npm run build && mkdir -p /app/data /app/logs && chown -R node:node /app
 ENV PORT=3030
+USER node
 EXPOSE 3030
 CMD ["node", "dist/server.js"]
