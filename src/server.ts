@@ -14,6 +14,7 @@ import { markInterruptedJobsFailed } from "./persistence/job-store.js";
 import { installShutdownHandlers } from "./runtime/shutdown.js";
 import { startTelegramPoller } from "./telegram/poller.js";
 import { requireProjectName } from "./projects/project-name.js";
+import { envText } from "./runtime/env.js";
 
 async function main(): Promise<void> {
   await migrateLegacySessions();
@@ -30,7 +31,7 @@ async function main(): Promise<void> {
   app.use(express.json({ limit: "64kb" }));
 
   const port = Number(process.env.PORT ?? 3030);
-  const host = process.env.PEEKY_HOST ?? "127.0.0.1";
+  const host = envText("PEEKY_HOST") ?? "127.0.0.1";
   const bridgeToken = process.env.BRIDGE_TOKEN ?? "";
   const abortController = new AbortController();
 

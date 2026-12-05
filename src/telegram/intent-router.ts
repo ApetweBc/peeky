@@ -7,6 +7,7 @@ import { listProjectSessions } from "../persistence/session-store.js";
 import { cleanPrompt } from "./conversation-flow.js";
 import { fetchTextWithLimit, type BoundedTextResponse } from "../runtime/fetch.js";
 import { requireSecureRemoteUrl } from "../runtime/url.js";
+import { envText } from "../runtime/env.js";
 
 export type RoutedIntent =
   | { type: "list" }
@@ -51,7 +52,7 @@ export async function routeNaturalLanguageMessage(
   let baseUrl: string;
   try {
     baseUrl = requireSecureRemoteUrl(
-      process.env.LLM_ROUTER_BASE_URL ?? "https://api.openai.com/v1",
+      envText("LLM_ROUTER_BASE_URL") ?? "https://api.openai.com/v1",
       "LLM_ROUTER_BASE_URL"
     )
       .toString()
@@ -66,7 +67,7 @@ export async function routeNaturalLanguageMessage(
       message: err instanceof Error ? err.message : "Invalid LLM router URL",
     };
   }
-  const model = process.env.LLM_ROUTER_MODEL ?? "gpt-4o-mini";
+  const model = envText("LLM_ROUTER_MODEL") ?? "gpt-4o-mini";
   const fallbackModel = process.env.LLM_ROUTER_FALLBACK_MODEL;
 
   if (!apiKey) {

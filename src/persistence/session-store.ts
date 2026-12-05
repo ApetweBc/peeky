@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { database } from "./database.js";
 import { requireProjectName } from "../projects/project-name.js";
+import { envText } from "../runtime/env.js";
 
 export interface ProjectSessionRecord {
   projectName: string;
@@ -173,15 +174,15 @@ export async function deleteProjectSession(
 export function getProjectWorkspacePath(projectName: string): string {
   const safeProject = requireProjectName(projectName);
   const baseDir = path.resolve(
-    process.env.PEEKY_PROJECTS_DIR ?? path.join(process.env.HOME ?? "", "projects")
+    envText("PEEKY_PROJECTS_DIR") ?? path.join(process.env.HOME ?? "", "projects")
   );
   return path.join(baseDir, safeProject);
 }
 
 function getTrashDir(): string {
   return path.resolve(
-    process.env.PEEKY_TRASH_DIR ??
-      path.join(path.resolve(process.env.PEEKY_DATA_DIR ?? "data"), "trash")
+    envText("PEEKY_TRASH_DIR") ??
+      path.join(path.resolve(envText("PEEKY_DATA_DIR") ?? "data"), "trash")
   );
 }
 
