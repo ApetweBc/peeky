@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { requireProjectName } from "./project-name.js";
+import { envText } from "../runtime/env.js";
 
 export async function ensureProjectWorkspace(
   projectName: string,
@@ -10,7 +11,7 @@ export async function ensureProjectWorkspace(
   const safeProject = requireProjectName(projectName);
   const baseDir = path.resolve(
     configuredBaseDir ??
-      process.env.PEEKY_PROJECTS_DIR ??
+      envText("PEEKY_PROJECTS_DIR") ??
       path.join(process.env.HOME ?? "", "projects")
   );
   await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });

@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createGitEnv } from "../runtime/child-env.js";
+import { envText } from "../runtime/env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -14,7 +15,7 @@ export interface GitCommandResult {
 }
 
 async function git(args: string[], cwd: string): Promise<GitCommandResult> {
-  const hooksDir = path.resolve(process.env.PEEKY_DATA_DIR ?? "data", "git-hooks-disabled");
+  const hooksDir = path.resolve(envText("PEEKY_DATA_DIR") ?? "data", "git-hooks-disabled");
   await fs.mkdir(hooksDir, { recursive: true, mode: 0o700 });
   try {
     const { stdout, stderr } = await execFileAsync(

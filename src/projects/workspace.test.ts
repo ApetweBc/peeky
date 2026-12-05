@@ -31,6 +31,25 @@ test("rejects a symlinked project workspace", async () => {
   }
 });
 
+test("blank project path settings fall back to the home default", async () => {
+  const directory = await fixture();
+  const previousHome = process.env.HOME;
+  const previousProjects = process.env.PEEKY_PROJECTS_DIR;
+  process.env.HOME = directory;
+  process.env.PEEKY_PROJECTS_DIR = "";
+  try {
+    const workspace = await ensureProjectWorkspace("demo");
+    const expected = path.join(await fs.realpath(directory), "projects", "demo");
+    assert.equal(workspace, expected);
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousProjects === undefined) delete process.env.PEEKY_PROJECTS_DIR;
+    else process.env.PEEKY_PROJECTS_DIR = previousProjects;
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("atomic managed writes do not follow symlinks", async () => {
   const directory = await fixture();
   const target = path.join(directory, "target.txt");

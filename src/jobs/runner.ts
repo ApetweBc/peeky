@@ -17,6 +17,7 @@ import {
 import { createChildEnv, createOpenCodeEnv } from "../runtime/child-env.js";
 import { requireProjectName } from "../projects/project-name.js";
 import { ensureProjectWorkspace, writeManagedFileAtomic } from "../projects/workspace.js";
+import { envText } from "../runtime/env.js";
 
 export interface RunJobInput {
   projectName: string;
@@ -79,8 +80,8 @@ export async function runOpenCodeJob(input: RunJobInput): Promise<RunJobResult> 
   }
 
   const stateDir = path.resolve(
-    process.env.PEEKY_OPENCODE_STATE_DIR ??
-      path.join(path.resolve(process.env.PEEKY_DATA_DIR ?? "data"), "opencode-state")
+    envText("PEEKY_OPENCODE_STATE_DIR") ??
+      path.join(path.resolve(envText("PEEKY_DATA_DIR") ?? "data"), "opencode-state")
   );
   await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
 

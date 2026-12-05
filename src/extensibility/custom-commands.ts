@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { envText } from "../runtime/env.js";
 
 export type CustomCommand = { name: string; prompt: string; projectName?: string };
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -9,7 +10,7 @@ export function isValidCustomCommandName(name: string): boolean {
 }
 
 export async function loadCustomCommands(): Promise<CustomCommand[]> {
-  const file = process.env.PEEKY_CUSTOM_COMMANDS_PATH ?? path.resolve("data/custom-commands.json");
+  const file = envText("PEEKY_CUSTOM_COMMANDS_PATH") ?? path.resolve("data/custom-commands.json");
   try {
     const raw = await fs.readFile(file, "utf8");
     const parsed = JSON.parse(raw) as unknown;

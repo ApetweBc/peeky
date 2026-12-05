@@ -11,12 +11,13 @@ Peeky uses two separate model integrations:
 1. The **intent router** classifies natural-language messages as `build`,
    `continue`, `list`, or `clarify`. It uses the OpenAI-compatible settings in
    `.env`.
-2. The **coding agent** is the local `opencode` CLI. OpenCode selects the model
-   and provider using its own authentication and configuration.
+2. The **coding agent** is the local `opencode` CLI. Peeky selects the default
+   model with `PEEKY_OPENCODE_MODEL`; OpenCode handles provider authentication.
 
-The router does not write code. The OpenCode coding agent does not require an
-OpenCode subscription specifically; it can use OpenCode's hosted service or a
-separately configured provider such as OpenAI or Anthropic.
+The router does not write code and is not the job provider. The OpenCode coding
+agent does not require an OpenCode subscription specifically; it can use
+OpenCode's hosted service or a separately configured provider such as OpenAI or
+Anthropic.
 
 ## Requirements
 
@@ -43,7 +44,7 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-See `.env.example` for the full list. Minimum setup:
+`.env.example` is the canonical, copyable inventory. Minimum setup:
 
 ```env
 BRIDGE_TOKEN=replace-with-a-local-bridge-token
@@ -55,7 +56,7 @@ TELEGRAM_ALLOWED_USER_ID=replace-with-your-user-id
 
 `TELEGRAM_CHAT_ID` restricts the bot to one chat. `TELEGRAM_ALLOWED_USER_ID`
 adds a second check for the specific Telegram user. The HTTP bridge binds to
-`127.0.0.1` by default and requires `Authorization: Bearer $BRIDGE_TOKEN`.
+`127.0.0.1` by default and requires `x-bridge-token: $BRIDGE_TOKEN`.
 
 The intent router is optional. Without `LLM_ROUTER_API_KEY`, use the explicit
 slash commands described below. A ChatGPT Plus subscription does not normally
@@ -63,6 +64,93 @@ include OpenAI API credits; OpenAI API access and billing are separate.
 
 After changing `.env`, restart Peeky so the running process loads the new
 values.
+
+## Environment Variables
+
+Peeky loads `.env` automatically at startup. Blank optional values are treated
+as unset and either disable the feature or use the default shown below. Blank
+path values fall back to their default directory, so leaving them empty is safe.
+
+### Core and HTTP
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BRIDGE_TOKEN` | required | Shared secret for the HTTP bridge, sent in the `x-bridge-token` header. |
+| `TELEGRAM_BOT_TOKEN` | required | Telegram bot authentication token. |
+| `TELEGRAM_CHAT_ID` | required | The single Telegram chat allowed to control Peeky. |
+| `TELEGRAM_ALLOWED_USER_ID` | unset | Optional second check restricting commands to one Telegram user ID. |
+| `PEEKY_HOST` | `127.0.0.1` | HTTP bind address. Keep loopback unless a trusted container/network boundary requires otherwise. |
+| `PORT` | `3030` | HTTP bridge port. |
+
+### Storage and workspace
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PEEKY_DATA_DIR` | `data` | Root for SQLite, trash, and OpenCode state. The launchd service overrides this with an absolute path. |
+| `PEEKY_PROJECTS_DIR` | `$HOME/projects` | Root directory for project workspaces. |
+| `PEEKY_DB_PATH` | `$PEEKY_DATA_DIR/peeky.sqlite` | Optional custom SQLite database path. |
+| `PEEKY_TRASH_DIR` | `$PEEKY_DATA_DIR/trash` | Destination for workspaces removed with `/delete <project> confirm`. |
+| `PEEKY_OPENCODE_STATE_DIR` | `$PEEKY_DATA_DIR/opencode-state` | Writable OpenCode state directory used for OpenCode runtime state. |
+| `PEEKY_CUSTOM_COMMANDS_PATH` | `data/custom-commands.json` | JSON file defining custom Telegram commands. |
+
+### Jobs and OpenCode
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PEEKY_OPENCODE_MODEL` | `opencode/big-pickle` | Default coding model in `provider/model` form. Use `/model` for per-project overrides. |
+| `PEEKY_OPENCODE_ENV_ALLOWLIST` | empty | Comma-separated extra environment variable names to pass to OpenCode. Blocked Peeky secrets cannot be re-enabled. |
+| `PEEKY_MAX_CONCURRENT_JOBS` | `1` | Maximum jobs running at once across all projects. |
+| `PEEKY_MAX_QUEUED_JOBS` | `20` | Maximum additional waiting jobs across all projects. |
+| `PEEKY_MAX_JOBS_PER_PROJECT` | `4` | Maximum active and queued jobs for one project. |
+| `PEEKY_MAX_JOB_OUTPUT_BYTES` | `1000000` | Maximum captured OpenCode output per job. |
+| `PEEKY_SCAFFOLD_TIMEOUT_MS` | `300000` | Timeout for third-party project generators. |
+| `PEEKY_PENDING_TTL_MS` | `1800000` | Expiry time for pending clarification or project-selection prompts. |
+
+### Telegram limits
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `TELEGRAM_MIN_MESSAGE_INTERVAL_MS` | `800` | Minimum spacing between accepted Telegram messages. |
+| `TELEGRAM_MAX_MESSAGE_LENGTH` | `3500` | Maximum incoming Telegram message length. |
+| `TELEGRAM_MAX_MESSAGE_AGE_SEC` | `300` | Ignore messages older than this many seconds. |
+
+### Intent router and webhooks
+
+The router classifies Telegram messages; it never writes code. Remote URLs for
+the router and webhooks must use HTTPS outside localhost.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LLM_ROUTER_API_KEY` | unset | Enables natural-language routing when configured. |
+| `LLM_ROUTER_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible router API endpoint. |
+| `LLM_ROUTER_MODEL` | `gpt-4o-mini` | Primary router classification model. |
+| `LLM_ROUTER_FALLBACK_MODEL` | unset | Optional secondary router model used if the primary request fails. |
+| `NOTIFY_WEBHOOK_URL` | unset | Optional outbound job-completion notification webhook. |
+| `NOTIFY_WEBHOOK_TOKEN` | unset | Optional bearer token for the notification webhook. |
+| `PEEKY_EVENT_WEBHOOK_URL` | unset | Optional job lifecycle event webhook (`job.started`, `job.completed`, `job.failed`, `job.error`). |
+| `PEEKY_EVENT_WEBHOOK_SECRET` | unset | Optional HMAC SHA-256 secret for event signature headers. |
+| `PEEKY_EVENT_WEBHOOK_TIMEOUT_MS` | `5000` | Event webhook request timeout. |
+| `PEEKY_EVENT_WEBHOOK_RETRIES` | `2` | Retries after the initial event webhook attempt. |
+
+### Coding provider credentials
+
+These credentials are passed to OpenCode jobs only. Set the variables needed by
+the selected provider; leaving them empty disables that provider unless OpenCode
+is authenticated separately.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` | unset | Provider API credentials for OpenCode. |
+| `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT` | unset | Azure OpenAI provider configuration. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_PROFILE` | unset | AWS and Bedrock authentication and region configuration. |
+| `GITHUB_TOKEN`, `GH_TOKEN` | unset | Credentials for explicit Git/GitHub commit and PR workflows. They are not passed to OpenCode by default. |
+| `GIT_SSH_COMMAND` | unset | Optional custom SSH command for Git operations. |
+
+### Production and Docker overrides
+
+- The launchd template sets an absolute `PEEKY_DATA_DIR`, a service `PATH`, and `Umask 0077`. Other values come from `.env`.
+- Docker Compose loads `.env` through `env_file`, sets `PEEKY_HOST=0.0.0.0` inside the container, uses `/home/node/projects`, and publishes only `127.0.0.1:3030` on the host.
+- `.env`, `data/`, logs, SQLite files, and `sessions.json` are excluded from the Docker build context. Credentials are supplied at runtime.
 
 ## Model Selection
 
@@ -90,9 +178,21 @@ LLM_ROUTER_API_KEY=provider-api-key
 
 ### OpenCode Coding Agent
 
-Configure the coding model through OpenCode. Peeky copies the repository's
-`opencode.json` into each generated project before starting a job. If supported
-by the OpenCode version and provider, add a model setting to that file:
+`PEEKY_OPENCODE_MODEL` is the default **job provider/model**, not the router
+model. It uses `provider/model` form; for example, `opencode/big-pickle` means
+provider `opencode`, model `big-pickle`. Override it for one project with:
+
+```text
+/model my-project | openai/gpt-4o
+/model my-project | clear
+```
+
+`clear` falls back to `PEEKY_OPENCODE_MODEL` or the OpenCode default. Changing
+the environment variable requires a Peeky restart.
+
+Peeky also copies the repository's `opencode.json` into each generated project
+before starting a job. If supported by the OpenCode version and provider, that
+file can supply additional model or provider configuration:
 
 ```json
 {
@@ -101,10 +201,9 @@ by the OpenCode version and provider, add a model setting to that file:
 }
 ```
 
-Configure OpenCode authentication separately using the OpenCode-supported
-provider login or API-key setup. The exact model identifier is provider
-specific. Changing `opencode.json` applies to the next job and does not require
-a Peeky rebuild; changing environment variables requires a Peeky restart.
+Configure provider authentication through OpenCode's login or with the
+corresponding credential variables from the environment reference above. The
+exact model identifier is provider specific.
 
 ## Extensibility
 
@@ -249,7 +348,7 @@ cp .env.example .env  # or create .env
 docker compose up --build
 ```
 
-Mount your projects directory and `data/` for persistence. Configure OpenCode/LLM credentials in `.env`.
+Mount your projects directory and `data/` for persistence. Configure OpenCode, router, and webhook credentials in `.env`; see [Environment Variables](#environment-variables) for defaults and Docker overrides.
 
 ### CI
 

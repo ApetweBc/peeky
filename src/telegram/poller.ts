@@ -42,6 +42,7 @@ import { stopProjectJob } from "../jobs/runner.js";
 import { readLogTail } from "../jobs/log-tail.js";
 import { redactSecrets } from "../runtime/redact.js";
 import { fetchTextWithLimit } from "../runtime/fetch.js";
+import { envText } from "../runtime/env.js";
 import {
   commitAllChanges,
   createPullRequest,
@@ -103,8 +104,8 @@ export function startTelegramPoller(signal: AbortSignal): void {
   const lastJobs = new Map<string, { projectName: string; prompt: string; sessionId?: string }>();
   const lastMessageAt = new Map<string, number>();
   const retriedJobs = new Set<string>();
-  const maxMessageLength = Number(process.env.TELEGRAM_MAX_MESSAGE_LENGTH ?? 12_000);
-  const minMessageIntervalMs = Number(process.env.TELEGRAM_MIN_MESSAGE_INTERVAL_MS ?? 750);
+const maxMessageLength = Number(process.env.TELEGRAM_MAX_MESSAGE_LENGTH || 3_500);
+const minMessageIntervalMs = Number(process.env.TELEGRAM_MIN_MESSAGE_INTERVAL_MS || 800);
 
   const sendReply = async (
     chatId: number,
@@ -331,7 +332,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
             const msg = update.message ?? callback?.message;
             const messageText = update.message?.text;
             if (!msg || (!messageText && !callback?.data)) continue;
-            const maxAgeSeconds = Number(process.env.TELEGRAM_MAX_MESSAGE_AGE_SEC ?? 120);
+            const maxAgeSeconds = Number(process.env.TELEGRAM_MAX_MESSAGE_AGE_SEC || 300);
             const messageDate = update.message?.date;
             if (messageDate && Math.floor(Date.now() / 1000) - messageDate > maxAgeSeconds) {
               console.log(`Skipped stale Telegram message (${(messageText ?? "callback").slice(0, 40)}...)`);
@@ -516,7 +517,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                   await reply(
                     msg.chat.id,
                     projectName
-                      ? `Model for ${projectName}: ${model ?? process.env.PEEKY_OPENCODE_MODEL ?? "OpenCode default"}`
+                      ? `Model for ${projectName}: ${model ?? envText("PEEKY_OPENCODE_MODEL") ?? "OpenCode default"}`
                       : "Use /model [project-name] | <provider/model> or /model [project-name] | clear."
                   );
                   stopTypingIndicator();
@@ -773,7 +774,7 @@ export function startTelegramPoller(signal: AbortSignal): void {
                     [
                       `Project: ${projectName}`,
                       `Session: ${session.sessionId}`,
-                      `Model: ${model ?? process.env.PEEKY_OPENCODE_MODEL ?? "OpenCode default"}`,
+                      `Model: ${model ?? envText("PEEKY_OPENCODE_MODEL") ?? "OpenCode default"}`,
                       `Template: ${template ?? "none"}`,
                       `Workspace: ${workspace}`,
                       `Latest job: ${jobLine}`,
